@@ -4669,16 +4669,23 @@ def _run_backtest_job(range_mode, years, start_date, end_date, use_fundamentals,
         if progress_cb:
             progress_cb(stage, frac)
 
+    # Today's universe plus every stock that was in F&O during the run
+    # (bt.universe_for_backtest) -- run_backtest() then ranks each day
+    # against that day's own F&O list, not today's.
+    _bt_start = (start_date if range_mode == "Custom dates"
+                 else dt.date.today() - dt.timedelta(days=int(years * 365)))
+    bt_universe = bt.universe_for_backtest(
+        _bt_start, end_date if range_mode == "Custom dates" else None)
     if range_mode == "Custom dates":
         days = (dt.date.today() - start_date).days + 400
         candles_bt, bench_bt = bt.load_candles_cached(
-            config.UNIVERSE, days, end_date=end_date,
+            bt_universe, days, end_date=end_date,
             progress_cb=lambda s, f: report(s, f * 0.4))
         sim_start_date = start_date
     else:
         days = int(years * 365) + 400
         candles_bt, bench_bt = bt.load_candles_cached(
-            config.UNIVERSE, days, progress_cb=lambda s, f: report(s, f * 0.4))
+            bt_universe, days, progress_cb=lambda s, f: report(s, f * 0.4))
         # Same reasoning as the Custom-dates branch's sim_start_date: the
         # warmup-days skip alone only approximately lands `years` back
         # from today (it depends on exactly how much candle history was
@@ -4701,7 +4708,7 @@ def _run_backtest_job(range_mode, years, start_date, end_date, use_fundamentals,
             or run_cfg.get("sector_diversification_enabled", False)):
         report("Fetching sector index data...", 0.42)
         sector_membership, sector_candles = su.sector_membership_and_candles(
-            config.UNIVERSE, days=days, verbose=False)
+            bt_universe, days=days, verbose=False)
 
     # Only fetched when the weekly/monthly confirmation gate OR the
     # overhead-resistance tilt is on -- both need far more history than
@@ -4714,7 +4721,7 @@ def _run_backtest_job(range_mode, years, start_date, end_date, use_fundamentals,
     if (run_cfg.get("weekly_monthly_gate_enabled", False)
             or run_cfg.get("resistance_zone_weight", 0.0) > 0):
         long_candles = bt.load_long_history_cached(
-            config.UNIVERSE, end_date=end_date,
+            bt_universe, end_date=end_date,
             progress_cb=lambda s, f: report(s, 0.44 + f * 0.05))
 
     _rebalance_code = {"daily": "D", "weekly": "W", "monthly": "MS"}.get(

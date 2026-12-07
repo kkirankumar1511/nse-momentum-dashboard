@@ -44,6 +44,7 @@ import numpy as np
 import pandas as pd
 
 import config
+import fno_universe
 import intraday_market as mkt
 import intraday_strategy as strat
 import kite_client
@@ -309,7 +310,15 @@ def run_backtest(start_date: dt.date, end_date: dt.date, capital: float,
     # 5x leverage and a 0.50% risk budget. Reading UNIVERSE here silently
     # shrank the intraday universe 213 -> 207 (BOSCHLTD, FORCEMOT,
     # PAGEIND, POWERINDIA, SHREECEM, SOLARINDS).
-    fno_syms = list(config.UNIVERSE_RAW)
+    #
+    # Point-in-time F&O membership: candles are fetched for today's list
+    # PLUS every stock that was in F&O during the run, and each day ranks
+    # only that day's members (fno_universe.members_asof) -- the live
+    # engine on that day saw that day's list, not today's (Nov 2026: IEX
+    # and IREDA were F&O stocks; ranking without them changed 4 days'
+    # trades). Falls back to today's list when no history is built.
+    fno_syms = fno_universe.backtest_symbols(
+        list(config.UNIVERSE_RAW), trading_days[0], trading_days[-1])
     all_syms = sorted(set(nifty50) | set(fno_syms))
 
     candles5: dict[str, pd.DataFrame] = {}
@@ -421,8 +430,11 @@ def run_backtest(start_date: dt.date, end_date: dt.date, capital: float,
                                    if (c0915 is not None and pc) else None)
             return _gap_cache[sym]
 
+        _members = fno_universe.members_asof(day)
+        fno_today = ([s for s in fno_syms if s in _members] if _members
+                     else list(config.UNIVERSE_RAW))
         _built = strat.build_rolling_candidates(
-            _closes_at_cp, nifty50, fno_syms,
+            _closes_at_cp, nifty50, fno_today,
             gap_check=_gap_check, gap_threshold=gap_filter_pct,
             top_n=top_n_candidates, renumber_rank=RENUMBER_RANK)
         bias = _built["bias"]

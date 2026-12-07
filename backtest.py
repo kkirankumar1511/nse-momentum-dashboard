@@ -101,6 +101,21 @@ def _tz_naive(frame: pd.DataFrame) -> pd.DataFrame:
 # Data loading (Kite with on-disk daily cache, or synthetic)
 # ---------------------------------------------------------------------------
 
+def universe_for_backtest(start: dt.date, end: dt.date | None = None) -> list[str]:
+    """config.UNIVERSE (today's F&O list minus the skip list) plus every
+    stock that was in F&O at some point in [start, end] -- so a backtest
+    has candles for past members too (run_backtest filters each day to
+    that day's members). Just config.UNIVERSE if no history is built."""
+    import fno_universe
+    import state_db
+    try:
+        skipped = set(state_db.get_skipped_symbols())
+    except Exception:
+        skipped = set()
+    return fno_universe.backtest_symbols(config.UNIVERSE, start, end or dt.date.today(),
+                                         exclude=skipped)
+
+
 def load_candles_cached(symbols: list[str], days: int,
                         end_date: dt.date | None = None,
                         progress_cb=None,
@@ -725,7 +740,8 @@ def run_backtest(candles: dict, bench: pd.DataFrame,
                  mtf_topup_pct: float = 0.20,
                  mtf_topup_repeat: bool = False,
                  regime_bench: pd.DataFrame | None = None,
-                 rerank_on_open_slot: bool = True) -> dict:
+                 rerank_on_open_slot: bool = True,
+                 universe_asof="auto") -> dict:
     """Monthly-rebalanced long-only backtest.
 
     regime_bench: optional long NIFTY 50 history for the regime filter's
@@ -736,6 +752,11 @@ def run_backtest(candles: dict, bench: pd.DataFrame,
     slot, re-rank the universe and fill from that day's ranking, as the
     live daily run does. False reproduces the old fill-from-last-
     rebalance's-list behaviour.
+
+    universe_asof: callable(date) -> set of symbols in F&O that day, or
+    None. "auto" (default) uses fno_universe.members_asof (the weekly
+    bhavcopy history, if built); None disables the filter. Load candles
+    for fno_universe.backtest_symbols(...) so past members are present.
 
     track_daily_positions: off by default, zero cost when off. When True,
     the return dict's "daily_positions" is a long-format DataFrame (one
@@ -1095,6 +1116,13 @@ def run_backtest(candles: dict, bench: pd.DataFrame,
     # EWM, computed once over the whole benchmark series exactly like
     # indicators.precompute_daily_series does for stocks (safe for the same
     # reason: a causal ewm at position i depends only on rows [0..i]).
+    if universe_asof == "auto":
+        try:
+            import fno_universe
+            universe_asof = fno_universe.members_asof
+        except Exception:
+            universe_asof = None
+
     bench_above_regime_ema = None
     if cfg.get("regime_filter_enabled", False) or mtf_regime_gated:
         bench_above_regime_ema = _regime_above_series(bench, cfg, regime_bench)
@@ -1155,8 +1183,15 @@ def run_backtest(candles: dict, bench: pd.DataFrame,
     have_ranking = False
 
     def _rank_asof(date):
+        # Point-in-time F&O membership (fno_universe.members_asof): rank
+        # only stocks that were actually in F&O on `date`, like the live
+        # run did that day. None (no history built / not covered) keeps
+        # the old behaviour: every symbol passed in.
+        allowed = universe_asof(pd.Timestamp(date).date()) if universe_asof else None
+        day_candles = ({s: c for s, c in candles.items() if s in allowed}
+                       if allowed and not allowed.isdisjoint(candles) else candles)
         return rank_universe_asof(
-            candles, bench, date, cfg,
+            day_candles, bench, date, cfg,
             fundamentals_history=fundamentals_history, score_cache=score_cache,
             sector_candles=sector_candles, sector_membership=sector_membership,
             long_candles=long_candles, precomputed=precomputed,
@@ -1789,11 +1824,12 @@ def main():
         end = (dt.datetime.strptime(args.end_date, "%Y-%m-%d").date()
               if args.end_date else dt.date.today())
         days = (dt.date.today() - start).days + 400  # extra for indicator warmup
-        candles, bench = load_candles_cached(config.UNIVERSE, days, end_date=end)
+        candles, bench = load_candles_cached(universe_for_backtest(start, end), days, end_date=end)
         sim_start_date = start
     else:
         days = int(args.years * 365) + 400  # extra for indicator warmup
-        candles, bench = load_candles_cached(config.UNIVERSE, days)
+        candles, bench = load_candles_cached(
+            universe_for_backtest(dt.date.today() - dt.timedelta(days=int(args.years * 365))), days)
         sim_start_date = dt.date.today() - dt.timedelta(days=int(args.years * 365))
 
     res = run_backtest(candles, bench, cfg,
