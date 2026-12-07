@@ -21,6 +21,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -1062,6 +1063,31 @@ def get_cash_flows() -> pd.DataFrame:
         "SELECT id, date, amount, note FROM cash_flows ORDER BY date, id", conn)
     conn.close()
     return log
+
+
+_CHARGE_NOTE_RE = re.compile(r"\b(charges?|amc)\b", re.IGNORECASE)
+
+
+def is_broker_charge(note: str | None, recurring_notes: set[str] | frozenset = frozenset()) -> bool:
+    """True for a ledger row that records a broker charge (auto-posted DP
+    charge, auto-posted recurring charge such as Demat AMC, or a manual
+    entry whose note says "charge(s)"/"AMC") rather than money actually
+    moving between the bank and the broker account."""
+    note = (note or "").strip()
+    return (note.startswith("DP charge") or note in recurring_notes
+            or bool(_CHARGE_NOTE_RE.search(note)))
+
+
+def get_capital_flows() -> list[tuple[dt.date, float]]:
+    """[(date, amount), ...] oldest first -- deposits (+) and withdrawals
+    (-) only, for XIRR. Broker charges are left out: Kite has already
+    debited them from the account's cash, so the portfolio value is
+    already lower by that amount. Counting them as flows too would treat
+    each charge as money paid back to the investor and overstate XIRR."""
+    recurring = set(get_recurring_charges()["note"].astype(str))
+    return [(dt.date.fromisoformat(r["date"]), float(r["amount"]))
+            for _, r in get_cash_flows().iterrows()
+            if not is_broker_charge(r["note"], recurring)]
 
 
 def update_cash_flow(id: int, date: str, amount: float, note: str = "") -> None:

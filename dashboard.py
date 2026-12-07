@@ -1319,13 +1319,16 @@ def _annualized_returns(portfolio_value: float,
     inflated by starting exactly at the first snapshot of a partial year):
     the equity_log's last value before this year, or the earliest snapshot
     this year if the log doesn't go back further, seeds the series alongside
-    this year's cash flows and today's value."""
-    cash_flows = state_db.get_cash_flows()
+    this year's cash flows and today's value.
+
+    Only deposits/withdrawals count as flows (state_db.get_capital_flows):
+    broker charges are already out of the portfolio value, so they must
+    not also be treated as money returned to the investor."""
+    capital_flows = state_db.get_capital_flows()
     today = dt.date.today()
     year_start = dt.date(today.year, 1, 1)
 
-    overall_series = [(dt.date.fromisoformat(r["date"]), -float(r["amount"]))
-                      for _, r in cash_flows.iterrows()]
+    overall_series = [(d, -a) for d, a in capital_flows]
     overall_series.append((today, portfolio_value))
     overall = indicators.xirr(sorted(overall_series))
 
@@ -1344,10 +1347,9 @@ def _annualized_returns(portfolio_value: float,
     current_year = None
     if start_date is not None and start_date < today:
         this_year_series = [(start_date, -start_value)]
-        for _, r in cash_flows.iterrows():
-            d = dt.date.fromisoformat(r["date"])
+        for d, a in capital_flows:
             if start_date < d <= today:
-                this_year_series.append((d, -float(r["amount"])))
+                this_year_series.append((d, -a))
         this_year_series.append((today, portfolio_value))
         current_year = indicators.xirr(sorted(this_year_series))
 
@@ -1368,27 +1370,34 @@ def _is_market_hours(now: dt.datetime | None = None) -> bool:
 
 
 @st.cache_data(ttl="6h", show_spinner=False)
-def _benchmark_cagr_since(start_date_iso: str) -> float | None:
-    """NIFTY 50's own annualized return (XIRR of a single buy-and-hold from
-    `start_date_iso` to today) -- the correct apples-to-apples comparison
-    for 'Alpha vs NIFTY50' against the portfolio's own overall XIRR (both
-    annualized, so a young account and an old one are compared fairly).
+def _benchmark_xirr_same_flows(capital_flows: tuple[tuple[dt.date, float], ...]) -> float | None:
+    """NIFTY 50's XIRR had every deposit/withdrawal in `capital_flows`
+    gone into (or out of) the index on its own date instead -- the
+    like-for-like benchmark for the portfolio's own overall XIRR, which
+    uses the same flows. (A single buy-and-hold from the first ledger date
+    is NOT comparable once most of the money arrives later: it credits
+    the index with moves made before that money was invested.)
     Cached 6h: this is a real Kite historical-data network call and index
     closes don't meaningfully change within a session."""
     try:
-        start_date = dt.date.fromisoformat(start_date_iso)
-        days = max((dt.date.today() - start_date).days + 5, 30)
+        if not capital_flows:
+            return None
+        first = min(d for d, _ in capital_flows)
+        days = max((dt.date.today() - first).days + 10, 30)
         bench = kite_client.benchmark_candles(days)
         if bench.empty:
             return None
         if bench.index.tz is not None:
             bench = bench.set_axis(bench.index.tz_localize(None))
-        bench = bench[bench.index >= pd.Timestamp(start_date)]
-        if len(bench) < 2:
-            return None
-        start_price = float(bench["close"].iloc[0])
-        end_price = float(bench["close"].iloc[-1])
-        return indicators.xirr([(start_date, -1.0), (dt.date.today(), end_price / start_price)])
+        closes = bench["close"].astype(float)
+        units = 0.0
+        for d, amount in capital_flows:
+            upto = closes[closes.index <= pd.Timestamp(d)]
+            price = float(upto.iloc[-1]) if not upto.empty else float(closes.iloc[0])
+            units += amount / price  # deposit buys units, withdrawal sells them
+        final_value = units * float(closes.iloc[-1])
+        series = [(d, -a) for d, a in capital_flows] + [(dt.date.today(), final_value)]
+        return indicators.xirr(sorted(series))
     except Exception:
         return None
 
@@ -1500,10 +1509,10 @@ def _live_kpi_row():
 
     max_dd = _max_drawdown_pct(_day_log)
     alpha = None
-    if live_overall_xirr is not None and not _day_log.empty:
-        bench_cagr = _benchmark_cagr_since(_day_log.iloc[0]["date"])
-        if bench_cagr is not None:
-            alpha = (live_overall_xirr - bench_cagr) * 100
+    if live_overall_xirr is not None:
+        bench_xirr = _benchmark_xirr_same_flows(tuple(state_db.get_capital_flows()))
+        if bench_xirr is not None:
+            alpha = (live_overall_xirr - bench_xirr) * 100
 
     _refresh_note = ("🟢 live" if _is_market_hours() else "⚪ market closed")
     st.markdown(
@@ -1549,7 +1558,7 @@ def _live_kpi_row():
             "ov-pos" if (live_overall_xirr or 0) >= 0 else "ov-neg"),
         _ov_metric_html(
             "Alpha vs NIFTY50", f"{alpha:+.1f}%" if alpha is not None else "—",
-            "vs index CAGR, same period", "", "blue",
+            "vs NIFTY50, same deposits", "", "blue",
             "ov-pos" if (alpha or 0) >= 0 else "ov-neg"),
         _ov_metric_html(
             "Max drawdown", f"{max_dd:.1f}%" if max_dd is not None else "—",
@@ -8759,7 +8768,9 @@ def page_guide():
         '<div class="guide-card"><h4>DP charges</h4>'
         f'<p>Your depository charges ₹{cfg.get("dp_charge_per_scrip",15.34):.2f} per stock, per day you '
         'sell it — this app logs that automatically to the Ledger the moment any position actually closes, '
-        'no matter which of the exit paths above caused it, so it\'s never forgotten.</p></div>'
+        'no matter which of the exit paths above caused it, so it\'s never forgotten. Charges stay in the '
+        'Ledger as a record but are left out of XIRR: Kite has already taken them from your cash, so '
+        'they\'re already in the portfolio value.</p></div>'
         '<div class="guide-card"><h4>Recurring charges</h4>'
         '<p>Fixed, calendar-scheduled costs like quarterly Demat AMC — defined once on the Ledger page '
         '(amount, cadence, next due date), then posted automatically every time they come due, correctly '
