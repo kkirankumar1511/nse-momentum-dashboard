@@ -3639,6 +3639,16 @@ def page_live_rebalance():
         return (df[df["status"].isin(["proposed", "error"])]
                if "status" in df.columns else df)
 
+    def _count_badge(df: pd.DataFrame, css: str) -> str:
+        """Title badge = rows in the table below it (every status, the same
+        rows the table lists), plus how many are still pending when that's
+        only some of them. Counting only 'proposed' rows made the badge read
+        0 next to a full table once auto-execute had placed the orders."""
+        total = len(df)
+        pend = len(_pending(df)) if total else 0
+        text = f"{total}" + (f" · {pend} pending" if 0 < pend < total else "")
+        return f'<span class="ov-badge {css}">{text}</span>'
+
     _real_max_positions = config.STRATEGY["max_positions"]
     _real_target = result.get("target_per_slot") or 0
     _cash_pool = result.get("cash_pool") or 0
@@ -3700,7 +3710,7 @@ def page_live_rebalance():
         st.markdown(
             '<p class="ov-card-title" style="border-bottom:0px solid var(--ov-border);">'
             '<span class="ov-dot" style="background:var(--ov-red);">'
-            f'</span>Proposed sells <span class="ov-badge ov-badge-red">{len(_pending_sells)}</span>'
+            f'</span>Proposed sells {_count_badge(result["sells"], "ov-badge-red")}'
             f'<span class="ov-card-meta" style="font-weight:400;margin-left:auto;">'
             f'Dropped out of the top-{_keep_zone_size} keep zone</span></p>',
             unsafe_allow_html=True)
@@ -3789,7 +3799,7 @@ def page_live_rebalance():
         st.markdown(
             '<p class="ov-card-title" style="border-bottom:0px solid var(--ov-border);">'
             '<span class="ov-dot" style="background:var(--ov-green);">'
-            f'</span>Proposed buys <span class="ov-badge ov-badge-green">{len(_pending_buys)}</span>'
+            f'</span>Proposed buys {_count_badge(result["buys"], "ov-badge-green")}'
             '<span class="ov-card-meta" style="font-weight:400;margin-left:auto;">'
             'Sized off real available cash</span></p>',
             unsafe_allow_html=True)
@@ -3874,7 +3884,7 @@ def page_live_rebalance():
             st.markdown(
                 '<p class="ov-card-title" style="border-bottom:0px solid var(--ov-border);">'
                 '<span class="ov-dot" style="background:var(--ov-blue);">'
-                f'</span>Proposed top-ups <span class="ov-badge ov-badge-gray">{len(_pending_topups)}</span></p>',
+                f'</span>Proposed top-ups {_count_badge(top_ups, "ov-badge-gray")}</p>',
                 unsafe_allow_html=True)
             if st.session_state.get("topup_exec_log"):
                 st.success("Top-up(s) executed — status below reflects the result.")
@@ -3952,7 +3962,7 @@ def page_live_rebalance():
                 '<p class="ov-card-title" style="border-bottom:0px solid var(--ov-border);">'
                 '<span class="ov-dot" style="background:var(--ov-amber);">'
                 f'</span>Stop updates needing attention '
-                f'<span class="ov-badge ov-badge-gray">{len(_pending(stop_updates))}</span></p>',
+                f'{_count_badge(stop_updates, "ov-badge-gray")}</p>',
                 unsafe_allow_html=True)
             if st.session_state.get("stopupdate_exec_log"):
                 st.success("Stop update(s) applied — status below reflects the result.")
