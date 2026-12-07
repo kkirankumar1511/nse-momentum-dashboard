@@ -6839,6 +6839,7 @@ _INTRADAY_EVENT_BADGES = {
     # signal will ever get this status again, but old ones must still
     # render correctly. Same treatment as ema5_trail_exit just below.
     "re_signaled": "ov-badge-amber", "invalidated": "ov-badge-gray",
+    "revised_away": "ov-badge-gray",
     "triggered": "ov-badge-green", "target": "ov-badge-green",
     # ema5_trail_exit: kept for historical legs recorded before v5.4's
     # §5i.2 removed EMA5 from the trail decision -- no new leg will ever
@@ -7684,7 +7685,8 @@ def page_intraday_dashboard():
     # plus re_signaled on rows from before v5.4 §5l removed that
     # mechanism, 2026-09-28) is shown as itself.
     _sig_status_to_event = {"expired": "expired", "re_signaled": "re_signaled",
-                            "triggered": "triggered", "invalidated": "invalidated"}
+                            "triggered": "triggered", "invalidated": "invalidated",
+                            "revised_away": "revised_away"}
     for _, s in sigs.iterrows():
         events.append({"time": s["signal_time"], "symbol": s["symbol"],
                       "event": _sig_status_to_event.get(s["status"], "signal_formed"),

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import datetime as dt
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
 
@@ -64,6 +65,17 @@ DEFAULT_PAPER_CAPITAL = 1_000_000.0
 # just bounds how quickly the loop notices them.
 CHECK_INTERVAL_SECONDS = 1
 TICK_STALE_SECONDS = 20  # fall back to a REST get_ltp() if the feed goes quiet this long
+# Signal-candle re-check -- seconds after the signal candle CLOSES at which
+# it is re-fetched in a background thread and the signal re-validated
+# against the settled candle. Kite keeps revising a just-closed candle for
+# a while after its close (see the per-boundary refresh comment in
+# run_live()); M&M 2026-11-11's 10:50 candle was read red at 10:55:0x and
+# armed a LONG signal, but settled green by Rs.0.40 -- a candle the rule
+# (and the backtest) rejects. All before the next boundary (close + 300s).
+# The re-check NEVER delays an order: arming is still immediate, the
+# fetch runs off the main loop, and a trigger that fires before a
+# re-check lands goes through exactly as before.
+SIGNAL_RECHECK_OFFSETS_S = (15, 45, 120, 240)
 # NSE settlement-type suffixes a stock's Kite trading symbol can carry
 # while under a temporary special settlement/surveillance category (most
 # commonly "-BE", trade-for-trade) -- the company itself trades
@@ -445,6 +457,9 @@ class CandidateTracker:
         # boundary is never evaluated twice, and a skipped boundary is
         # caught up in order rather than lost).
         self.trail_checked_through = pd.Timestamp.min
+        # Pending background re-check of the active signal's own candle
+        # (see SIGNAL_RECHECK_OFFSETS_S / _service_signal_rechecks()).
+        self.recheck: dict | None = None
 
 
 def process_candle(tracker: CandidateTracker, ts: pd.Timestamp, row: pd.Series) -> dict | None:
@@ -532,6 +547,134 @@ def process_candle(tracker: CandidateTracker, ts: pd.Timestamp, row: pd.Series) 
         return event
 
     return event
+
+
+def _candle_ohlcv(row: pd.Series) -> tuple:
+    return tuple(round(float(row[k]), 4) for k in ("open", "high", "low", "close", "volume"))
+
+
+def _fmt_ohlcv(v: tuple) -> str:
+    o, h, l, c, vol = v
+    return f"O {o} H {h} L {l} C {c} V {int(vol)}"
+
+
+def _arm_signal_recheck(tracker: CandidateTracker, ts, pre_state: dict,
+                        pre_vol_min: float | None, row: pd.Series) -> None:
+    """Schedules the background re-checks of a just-formed signal's own
+    candle. `pre_state`/`pre_vol_min` are the tracker's signal state and
+    running volume min from BEFORE that candle was stepped, so the
+    re-check can re-run the exact same step_candle() call on the settled
+    candle."""
+    close_at = pd.Timestamp(ts).to_pydatetime() + dt.timedelta(minutes=5)
+    tracker.recheck = {
+        "ts": ts, "pre_state": pre_state, "pre_vol_min": pre_vol_min,
+        "seen": _candle_ohlcv(row),
+        "due": [close_at + dt.timedelta(seconds=s) for s in SIGNAL_RECHECK_OFFSETS_S],
+        "future": None}
+
+
+def _fetch_recent_candles(symbol: str) -> pd.DataFrame:
+    """Worker-thread body: network only, touches no tracker state."""
+    return kite_client.fetch_intraday_candles(symbol, days=_REFRESH_WINDOW_DAYS, interval="5minute")
+
+
+def _service_signal_rechecks(trackers: list[CandidateTracker], pool: ThreadPoolExecutor,
+                             last_candle_ts, now: dt.datetime) -> None:
+    """Called once per main-loop pass. Never blocks: it only submits a
+    fetch to the worker pool or picks up one that has already finished
+    (future.done()); validation itself is a few milliseconds of pandas.
+    A failed fetch leaves the signal armed exactly as it is (fail open)."""
+    for t in trackers:
+        rc = t.recheck
+        if rc is None:
+            continue
+        if (t.done or t.position_id is not None
+                or t.signal_state.get("active_signal") is None
+                or (last_candle_ts is not None and last_candle_ts > rc["ts"])):
+            # Triggered / resolved / superseded by a newer candle already
+            # stepped on the old data -- nothing left to correct.
+            t.recheck = None
+            continue
+        fut = rc["future"]
+        if fut is None:
+            if rc["due"] and now >= rc["due"][0]:
+                rc["due"].pop(0)
+                rc["future"] = pool.submit(_fetch_recent_candles, t.symbol)
+            elif not rc["due"]:
+                t.recheck = None
+            continue
+        if not fut.done():
+            continue
+        rc["future"] = None
+        try:
+            _apply_signal_recheck(t, fut.result())
+        except Exception as e:  # noqa: BLE001 -- fail open, the signal stays armed
+            print(f"{now:%H:%M:%S} {t.symbol}: signal re-check skipped ({e}) -- signal kept as armed")
+
+
+def _apply_signal_recheck(t: CandidateTracker, delta: pd.DataFrame) -> None:
+    rc = t.recheck
+    ts = rc["ts"]
+    row_df = delta[delta.index == ts]
+    if row_df.empty:
+        return
+    row = row_df.iloc[0]
+    seen = _candle_ohlcv(row)
+    if seen == rc["seen"]:
+        return  # unchanged since last look
+    before = rc["seen"]
+    rc["seen"] = seen
+    hist = pd.concat([t.hist, delta])
+    hist = hist[~hist.index.duplicated(keep="last")].sort_index()
+    hist = _closed_only(hist, ts)
+    e21_s, atr_s = strat.ema21(hist["close"]), strat.atr14(hist)
+    e50_s = strat.ema_n(hist["close"], 50) if t.ema50_series is not None else None
+    vol = float(row["volume"])
+    vmin = vol if rc["pre_vol_min"] is None else min(rc["pre_vol_min"], vol)
+    new_state, ev = strat.step_candle(
+        rc["pre_state"], ts, row, t.direction, e21_s.get(ts), atr_s.get(ts), vmin,
+        t.first_candle_low, t.first_candle_high, t.sig_range_low, t.sig_range_high,
+        e50=e50_s.get(ts) if e50_s is not None else None, fvg_lo=t.fvg_lo, fvg_hi=t.fvg_hi)
+    # Adopt the settled data either way -- the next boundary would anyway.
+    t.hist, t.ema21_series, t.atr14_series, t.vol_min_so_far = hist, e21_s, atr_s, vmin
+    if e50_s is not None:
+        t.ema50_series = e50_s
+    now = dt.datetime.now()
+    what = f"{_fmt_ohlcv(before)} -> {_fmt_ohlcv(seen)}"
+    etype = ev["type"] if ev else None
+    old = t.signal_state.get("active_signal") or {}
+    if etype == "signal_formed":
+        new = new_state["active_signal"]
+        t.signal_state = new_state
+        if (new["hi"], new["lo"]) != (old.get("hi"), old.get("lo")):
+            if t.signal_db_id is not None:
+                idb.update_signal_levels(t.signal_db_id, float(new["hi"]), float(new["lo"]),
+                                         float(new["atr"]))
+            print(f"{now:%H:%M:%S} {t.symbol}: signal candle {ts:%H:%M} settled ({what}) -- "
+                  f"still a signal, levels {old.get('hi')}/{old.get('lo')} -> {new['hi']}/{new['lo']}")
+        else:
+            print(f"{now:%H:%M:%S} {t.symbol}: signal candle {ts:%H:%M} settled ({what}) -- still a signal")
+        return
+    if etype == "triggered":
+        # Only possible when an OLDER signal was active before this candle
+        # and the settled candle breaks it out -- never act on an entry
+        # from a re-check; keep the armed signal as it is.
+        print(f"{now:%H:%M:%S} {t.symbol}: signal candle {ts:%H:%M} settled ({what}) -- "
+              f"would confirm an earlier signal instead; kept as armed")
+        return
+    t.signal_state = new_state
+    if t.signal_db_id is not None:
+        idb.update_signal_status(t.signal_db_id, "revised_away")
+    t.signal_db_id = None
+    t.recheck = None
+    if etype == "invalidated":
+        t.done = True
+        idb.mark_candidate_status(t.date, t.symbol, "invalidated")
+    print(f"{now:%H:%M:%S} {t.symbol}: signal WITHDRAWN -- candle {ts:%H:%M} settled ({what}) "
+          f"and no longer qualifies ({etype or 'no signal'})")
+    _push(f"KK Trading — {t.symbol} signal withdrawn",
+          f"The {ts:%H:%M} signal candle settled differently after its close ({what}) and "
+          f"no longer meets the signal rule -- the armed entry was cancelled before any order.")
 
 
 def _open_position_from_trigger(tracker: CandidateTracker, event: dict,
@@ -1275,6 +1418,7 @@ def run_live(mode: str = "paper") -> None:
         last_candle_ts = None
         last_pos_candle_ts = None  # v5.2 trail step's own boundary tracker
         print(f"Entering intraday loop (09:30-{squareoff_str})...")
+        recheck_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="signal-recheck")
         while True:
             now = dt.datetime.now()
             # Zerodha (the broker this account trades through) auto-
@@ -1440,13 +1584,20 @@ def run_live(mode: str = "paper") -> None:
                     # safer failure direction than the original bug).
                     t.ema50_series = strat.ema_n(t.hist["close"], 50)
                     row = row_df.iloc[0]
+                    _pre_state, _pre_vol = t.signal_state, t.vol_min_so_far
                     t.vol_min_so_far = (row["volume"] if t.vol_min_so_far is None
                                        else min(t.vol_min_so_far, row["volume"]))
                     event = process_candle(t, boundary, row)
                     if event and event["type"] == "triggered":
                         fires_this_candle.append((t.rank, t, event))
                     elif event:
-                        print(f"{boundary} {t.symbol}: {event}")
+                        if event["type"] == "signal_formed":
+                            _arm_signal_recheck(t, boundary, _pre_state, _pre_vol, row)
+                            print(f"{boundary} {t.symbol}: {event} "
+                                  f"candle[{_fmt_ohlcv(_candle_ohlcv(row))}] "
+                                  f"read {dt.datetime.now():%H:%M:%S}")
+                        else:
+                            print(f"{boundary} {t.symbol}: {event}")
                 last_candle_ts = boundary
 
                 for rank, t, event in sorted(fires_this_candle, key=lambda x: x[0]):
@@ -1462,6 +1613,10 @@ def run_live(mode: str = "paper") -> None:
                     print(f"{boundary} {t.symbol}: {result}")
                     if result["type"] == "position_opened":
                         day_state["slots_remaining"] -= 1
+
+            # Non-blocking: picks up finished background re-checks of each
+            # armed signal's own candle (see SIGNAL_RECHECK_OFFSETS_S).
+            _service_signal_rechecks(trackers, recheck_pool, last_candle_ts, dt.datetime.now())
 
             for t in trackers:
                 # BUGFIX 2026-09-18: `done` means "stop searching for a NEW
@@ -1538,6 +1693,10 @@ def run_live(mode: str = "paper") -> None:
                 print(f"squareoff {t.symbol}: {event}")
     finally:
         ticker.stop()
+        try:
+            recheck_pool.shutdown(wait=False, cancel_futures=True)
+        except NameError:
+            pass
 
     # Sum every leg closed today (target/stop legs closed earlier in the
     # loop, plus the squareoff legs just above) straight from the DB --

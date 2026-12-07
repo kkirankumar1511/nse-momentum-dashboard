@@ -412,8 +412,22 @@ def create_signal(date: str, symbol: str, signal_time: str, signal_high: float,
     return signal_id
 
 
+def update_signal_levels(signal_id: int, signal_high: float, signal_low: float,
+                         signal_atr: float) -> None:
+    """A signal's candle settled after it was first read (intraday_engine's
+    background re-check) but still qualifies -- with corrected levels."""
+    conn = get_conn()
+    conn.execute(
+        "UPDATE intraday_signals SET signal_high = ?, signal_low = ?, signal_atr = ?, "
+        "updated_at = datetime('now') WHERE id = ?",
+        (float(signal_high), float(signal_low), float(signal_atr), signal_id))
+    conn.commit()
+    conn.close()
+
+
 def update_signal_status(signal_id: int, status: str) -> None:
-    """status: 'active' | 'expired' | 'triggered' | 'invalidated'."""
+    """status: 'active' | 'expired' | 'triggered' | 'invalidated' |
+    'revised_away' (its candle settled differently and no longer qualifies)."""
     conn = get_conn()
     conn.execute(
         "UPDATE intraday_signals SET status = ?, updated_at = datetime('now') WHERE id = ?",
