@@ -825,11 +825,13 @@ def check_intracandle_exit(tracker: CandidateTracker, ltp: float, now: dt.dateti
     no tick data either way, so a target touch there is deferred to the
     next candle onward exactly as before).
 
-    STOP checking, however, is NOT suppressed on the entry candle (live/
-    paper-only refinement on top of §5i.3, requested explicitly --
-    deliberately NOT ported into the backtest's simulate_exit_v54(),
-    which still models the original close-based behavior, so this is an
-    accepted, intentional live/backtest divergence going forward). The
+    STOP checking, however, is NOT suppressed on the entry candle (a
+    refinement on top of §5i.3, requested explicitly). Since 2026-12-07
+    the backtest models it too: intraday_backtest resolves from 1-minute
+    candles whether the stop was crossed after entry inside the entry
+    candle and simulate_exit_v54(entry_candle_stop=...) exits at the stop
+    price, as here (measured over 2024-12..2026-12 before porting: 41 of
+    564 trades affected, -1.9R to -9.3R net vs the close-only rule). The
     original spec's entry-candle rule exited the FULL position at that
     candle's CLOSE if it ended up beyond the stop, which can overshoot
     the sized risk badly (spec's own measured bound: mean 1.30R, max

@@ -130,6 +130,48 @@ def _write_cache(path: str, df: pd.DataFrame) -> None:
     df.to_csv(path)
 
 
+def _entry_candle_stop_hit(symbol: str, entry_ts: pd.Timestamp, candle: pd.Series,
+                           entry: float, stop: float, direction: str,
+                           stats: dict) -> bool | None:
+    """Did a price AFTER the entry, still inside the entry candle, cross the
+    stop? This is what LIVE acts on (intraday_engine.check_intracandle_exit():
+    a stop crossed intrabar exits at the stop price even on the entry candle)
+    and a 5-min candle alone can't answer it -- its low may have come before
+    the breakout. Resolved from 1-minute candles, fetched only when the
+    entry candle's range reaches the stop at all (a few % of trades) and
+    cached per symbol-day. Entry and stop inside the SAME minute count as
+    stopped (order unknown -- the cautious reading). None = no minute data,
+    caller falls back to the original close-only rule."""
+    long_ = direction == strat.LONG
+    if not ((float(candle["low"]) <= stop) if long_ else (float(candle["high"]) >= stop)):
+        return False
+    if (float(candle["close"]) <= stop) if long_ else (float(candle["close"]) >= stop):
+        stats["closed_beyond"] += 1
+        return True  # closing beyond the stop after entering implies crossing it
+    day = entry_ts.date()
+    path = os.path.join(CACHE_DIR, "1min", symbol, f"{day}.csv")
+    m = _read_cache(path)
+    if m.empty:
+        try:
+            m = kite_client.fetch_intraday_candles_range(symbol, day, day, interval="minute")
+            time.sleep(0.35)  # historical API rate limit
+        except Exception as e:  # noqa: BLE001
+            print(f"[intraday_backtest] {symbol} {day}: 1-min fetch failed ({e}) -- "
+                  f"entry-candle stop falls back to the close-only rule")
+            stats["unavailable"] += 1
+            return None
+        _write_cache(path, m)
+    m = m[(m.index >= entry_ts) & (m.index < entry_ts + pd.Timedelta(minutes=5))]
+    reached = (m["high"] >= entry) if long_ else (m["low"] <= entry)
+    if m.empty or not reached.any():
+        stats["unavailable"] += 1
+        return None
+    from_entry = m.iloc[int(reached.values.argmax()):]
+    hit = ((from_entry["low"] <= stop) if long_ else (from_entry["high"] >= stop)).any()
+    stats["wick_stopped" if hit else "wick_survived"] += 1
+    return bool(hit)
+
+
 def _load_or_fetch_5min(symbol: str, warmup_from: dt.date, fetch_to: dt.date) -> pd.DataFrame:
     """5-min candles for `symbol` over [warmup_from, fetch_to], cached to
     disk across runs. Only fetches the piece(s) actually missing from
@@ -690,6 +732,7 @@ def run_backtest(start_date: dt.date, end_date: dt.date, capital: float,
     trades: list[dict] = []
     daily_rows: list[dict] = []
     capital_cur = capital
+    ec_stats = {"closed_beyond": 0, "wick_stopped": 0, "wick_survived": 0, "unavailable": 0}
     _sim_days = sorted(by_day.keys())
     for sim_i, day in enumerate(_sim_days):
         _progress(f"Simulating {day}...", 0.90 + (sim_i / max(len(_sim_days), 1)) * 0.09)
@@ -712,9 +755,15 @@ def run_backtest(start_date: dt.date, end_date: dt.date, capital: float,
             if qty <= 0:
                 continue
             ema10_series = ema10_cache.get(sym, pd.Series(dtype=float))
+            _ec_stop = None
+            if entry["entry_time"] in dsub.index:
+                _ec_stop = _entry_candle_stop_hit(sym, entry["entry_time"], dsub.loc[entry["entry_time"]],
+                                                  entry["entry_price"], entry["stop_price"],
+                                                  direction, ec_stats)
             legs = strat.simulate_exit_v54(dsub, entry["entry_time"], entry["entry_price"],
                                            entry["stop_price"], direction, ema10_series,
-                                           squareoff_time=squareoff_time)
+                                           squareoff_time=squareoff_time,
+                                           entry_candle_stop=_ec_stop)
             leg_qtys = strat.leg_quantities(qty, legs)
             side = 1 if direction == strat.LONG else -1
             position_id = f"{day}-{sym}-{entry['entry_time'].strftime('%H%M')}"
@@ -742,12 +791,15 @@ def run_backtest(start_date: dt.date, end_date: dt.date, capital: float,
     daily_df = pd.DataFrame(daily_rows)
     candidates_df = pd.DataFrame(candidate_rows)
     n_positions = trades_df["position_id"].nunique() if not trades_df.empty else 0
+    _progress(f"Entry-candle stops (live rule): {ec_stats['closed_beyond']} closed beyond stop, "
+             f"{ec_stats['wick_stopped']} wicked through after entry, {ec_stats['wick_survived']} "
+             f"touched it only before entry, {ec_stats['unavailable']} no 1-min data (close-only rule)", 0.995)
     _progress(f"Done -- {n_positions} position(s), capital {capital:,.0f} -> {capital_cur:,.0f}", 1.0)
 
     return {
         "trades": trades_df, "daily": daily_df, "candidates": candidates_df,
         "skipped_days": pd.DataFrame(skipped_days), "start_date": start_date, "end_date": end_date,
-        "capital_start": capital, "capital_end": capital_cur,
+        "capital_start": capital, "capital_end": capital_cur, "entry_candle_stats": ec_stats,
     }
 
 

@@ -1552,7 +1552,8 @@ def simulate_exit(day: pd.DataFrame, entry_time: pd.Timestamp, entry: float,
 def simulate_exit_v54(day: pd.DataFrame, entry_time: pd.Timestamp, entry: float,
                       stop: float, direction: str, ema10_series: pd.Series,
                       reward_risk: float = REWARD_RISK,
-                      squareoff_time: str = SQUAREOFF_TIME) -> list[dict]:
+                      squareoff_time: str = SQUAREOFF_TIME,
+                      entry_candle_stop: bool | None = None) -> list[dict]:
     """Batch/backtest equivalent of the LIVE engine's actual adopted exit
     management -- intraday_engine.py's check_entry_candle_close() +
     check_intracandle_exit() + step_position_boundary() + force_squareoff()
@@ -1563,8 +1564,17 @@ def simulate_exit_v54(day: pd.DataFrame, entry_time: pd.Timestamp, entry: float,
     what intraday_backtest.py uses, since it's the only pure-logic version
     of the CURRENT live rule set:
 
-      1. Entry-candle-close rule (§5i.3): if the entry candle's own CLOSE
-         already breaches the stop, exit the FULL position at that close.
+      1. Entry candle. `entry_candle_stop` says whether a price AFTER the
+         entry, still inside the entry candle, crossed the stop (the
+         caller resolves this from 1-minute candles):
+           - True/False: LIVE's rule (intraday_engine.check_intracandle_
+             exit(), commit d547e35) -- stop crossed intrabar => the FULL
+             position exits at the STOP price on the entry candle itself;
+             a candle that merely closes beyond the stop always implies
+             that crossing, so it exits at the stop too, never the close.
+           - None (no intrabar data): the original §5i.3 rule -- only the
+             entry candle's own CLOSE is checked; if beyond the stop, exit
+             the FULL position at that close.
       2. Stop/breakeven (§5b): the original stop protects the full
          position until the first half books (fixed target or EMA10
          trail); from the candle AFTER that booking, the stop protecting
@@ -1605,7 +1615,11 @@ def simulate_exit_v54(day: pd.DataFrame, entry_time: pd.Timestamp, entry: float,
     if entry_time in day.index:
         ec = day.loc[entry_time]
         breached = (float(ec["close"]) <= stop) if direction == LONG else (float(ec["close"]) >= stop)
-        if breached:
+        if entry_candle_stop is not None:
+            if entry_candle_stop or breached:
+                return [{"exit_time": entry_time, "exit_price": stop,
+                        "reason": "stop", "qty_frac": 1.0}]
+        elif breached:
             return [{"exit_time": entry_time, "exit_price": float(ec["close"]),
                     "reason": "entry_candle_close", "qty_frac": 1.0}]
 
