@@ -556,6 +556,16 @@ def get_orders() -> pd.DataFrame:
     return pd.DataFrame(kite.orders())
 
 
+def order_status(order_id: str) -> str | None:
+    """Latest status of one order ("OPEN", "COMPLETE", "REJECTED",
+    "CANCELLED", ...), or None if it can't be read."""
+    try:
+        history = get_kite().order_history(order_id)
+        return history[-1]["status"] if history else None
+    except Exception:
+        return None
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "login":
         print_login_url()

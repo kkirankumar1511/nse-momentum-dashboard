@@ -34,6 +34,7 @@ from __future__ import annotations
 import datetime as dt
 import math
 import os
+import time
 
 import pandas as pd
 
@@ -387,6 +388,71 @@ def compute_portfolio_value(cfg: dict | None = None) -> dict:
 # later in the same run, exactly as it already does today.
 CASH_SHORTFALL_BUFFER = 1000.0
 
+# How long to wait for a cash-sweep redemption's proceeds to show up as
+# available cash before placing the buys it was redeemed for. Live
+# 2026-11-27: the LIQUIDCASE sell was placed and ICICIBANK's buy went in
+# ~2s later, before the sale's money had reached the account -- Kite
+# rejected the buy for insufficient funds, and the end-of-run sweep then
+# parked that cash straight back into LIQUIDCASE.
+CASH_WAIT_TIMEOUT_S = 30.0
+CASH_WAIT_POLL_S = 2.0
+
+
+def _swing_cash_now(cfg: dict | None = None) -> float | None:
+    try:
+        return cash_available_for_swing(
+            kite_client.get_margins()["equity"]["available"]["live_balance"], cfg)
+    except Exception:
+        return None
+
+
+def wait_for_cash(needed: float, order_id: str | None = None,
+                  timeout_s: float = CASH_WAIT_TIMEOUT_S, cfg: dict | None = None) -> float | None:
+    """Blocks until real available cash reaches `needed` (and, if given,
+    `order_id` has completed), or until timeout_s passes. Returns the last
+    available-cash reading (None if it couldn't be read). Stops early if
+    the order was rejected or cancelled -- its money is never coming."""
+    deadline = time.monotonic() + timeout_s
+    available = None
+    while True:
+        status = kite_client.order_status(order_id) if order_id else "COMPLETE"
+        if status in ("REJECTED", "CANCELLED"):
+            return _swing_cash_now(cfg)
+        if status == "COMPLETE":
+            available = _swing_cash_now(cfg)
+            if available is not None and available >= needed:
+                return available
+        if time.monotonic() >= deadline:
+            return available if available is not None else _swing_cash_now(cfg)
+        time.sleep(CASH_WAIT_POLL_S)
+
+
+def _is_insufficient_funds(err: str) -> bool:
+    return "insufficient funds" in (err or "").lower()
+
+
+def _retry_insufficient_funds(df: pd.DataFrame, succeeded: list[str], failed: dict[str, str],
+                              qty_col: str, executor) -> tuple[list[str], list[str], dict[str, str]]:
+    """One retry for the rows Kite rejected with "Insufficient funds",
+    after waiting for that much cash to become available (e.g. a cash-sweep
+    redemption still crediting). Runs before the end-of-run sweep, so the
+    money is used for the buy rather than parked back in the sweep ETF.
+    Returns (extra_log_lines, succeeded, failed) with the retry folded in."""
+    retry_syms = [s for s, e in failed.items() if _is_insufficient_funds(e)]
+    if not retry_syms:
+        return [], succeeded, failed
+    retry = df[df["symbol"].isin(retry_syms)]
+    needed = float((retry[qty_col] * retry["price"]).sum())
+    lines = [f"⏳ Retrying {', '.join(retry_syms)} once after waiting for "
+             f"Rs.{needed:,.0f} of cash to become available..."]
+    wait_for_cash(needed * 1.01)  # Kite's margin check adds a little over qty x price
+    r_log, r_ok, r_failed = executor(retry)
+    lines += r_log
+    succeeded = succeeded + r_ok
+    failed = {s: e for s, e in failed.items() if s not in retry_syms}
+    failed.update(r_failed)
+    return lines, succeeded, failed
+
 
 def cash_available_for_swing(raw_available_cash: float, cfg: dict | None = None) -> float:
     """Real Kite margin minus whatever's reserved for live intraday
@@ -465,8 +531,13 @@ def ensure_cash_for_buys(needed: float, cfg: dict | None = None) -> dict | None:
     dp_charge = cfg.get("dp_charge_per_scrip", 0.0)
     if dp_charge > 0:
         state_db.record_cash_flow(today, -dp_charge, f"DP charge -- {sym} sold")
+    # Don't hand back until the redemption's money is actually usable --
+    # the caller places the buys immediately after this returns.
+    cash_after = wait_for_cash(needed, order_id=oid, cfg=cfg)
     return {"action": "redeem", "symbol": sym, "qty": qty_to_sell, "price": ltp,
-           "amount": amount, "order_id": oid}
+           "amount": amount, "order_id": oid,
+           "cash_ready": cash_after is not None and cash_after >= needed,
+           "available_after": cash_after}
 
 
 def sweep_idle_cash(cfg: dict | None = None) -> dict | None:
@@ -1425,11 +1496,18 @@ def main():
             if not result["buys"].empty:
                 buy_log, bought, buy_failed = execute_buys(result["buys"])
                 log("\n".join(buy_log))
+                retry_log, bought, buy_failed = _retry_insufficient_funds(
+                    result["buys"], bought, buy_failed, "qty", execute_buys)
+                if retry_log:
+                    log("\n".join(retry_log))
                 state_db.mark_rebalance_buys_executed(run_id, bought)
                 state_db.mark_rebalance_buys_failed(run_id, buy_failed)
                 open_slots = max(open_slots - len(bought), 0)
             if not result["top_ups"].empty:
                 topup_log, topped_up, topup_failed = execute_top_ups(result["top_ups"])
+                retry_log, topped_up, topup_failed = _retry_insufficient_funds(
+                    result["top_ups"], topped_up, topup_failed, "extra_qty", execute_top_ups)
+                topup_log += retry_log
                 log("\n".join(topup_log))
                 state_db.mark_rebalance_top_ups_executed(run_id, topped_up)
                 state_db.mark_rebalance_top_ups_failed(run_id, topup_failed)
