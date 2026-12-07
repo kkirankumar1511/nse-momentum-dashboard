@@ -4048,7 +4048,11 @@ def page_live_rebalance():
                                       value=_real_max_positions, key="whatif_slots")
         with wc2:
             what_if_cash = st.number_input(
-                "Available cash (₹)", min_value=0.0, value=float(available_cash),
+                # Kite's live_balance goes slightly negative when DP charges
+                # are debited with no free cash (e.g. -49.7) -- a 0.0 floor
+                # would then reject its own default value and crash the page.
+                "Available cash (₹)", min_value=min(0.0, float(available_cash)),
+                value=float(available_cash),
                 step=1000.0, key="whatif_cash")
 
         what_if_total_equity = what_if_cash + _held_value
