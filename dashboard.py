@@ -49,6 +49,7 @@ import kite_client
 import live_rebalance as lr
 import notify
 import nse_holidays
+import scheduler
 import screener
 import sector_universe as su
 from background_jobs import (cancel_background_job, clear_background_job,
@@ -2362,6 +2363,89 @@ def page_ledger():
 # Page: Admin
 # ---------------------------------------------------------------------------
 
+def _fmt_ago(iso: str | None, now: dt.datetime) -> str:
+    if not iso:
+        return "never"
+    secs = int((now - dt.datetime.fromisoformat(iso)).total_seconds())
+    if secs < 120:
+        return f"{secs}s ago"
+    if secs < 7200:
+        return f"{secs // 60} min ago"
+    return f"{dt.datetime.fromisoformat(iso):%d %b %H:%M}"
+
+
+def _render_job_schedule_card() -> None:
+    """Admin -> Job schedule: every scheduler.py job's time and on/off
+    switch, plus the scheduler's own heartbeat and each job's last run."""
+    st.markdown(
+        '<p class="ov-card-title" style="margin-top:14px;"><span class="ov-dot" '
+        'style="background:var(--ov-blue);"></span>⏰ Job schedule'
+        '<span class="ov-card-meta" style="font-weight:400;margin-left:auto;">'
+        'IST · picked up by the scheduler within 15 seconds</span></p>',
+        unsafe_allow_html=True)
+    now = dt.datetime.now()
+    sched = scheduler.load_schedule(config.STRATEGY.get("job_schedule"))
+    try:
+        state = state_db.get_scheduler_state()
+    except Exception:
+        state = {}
+    with st.container(border=True, key="ov-card-admin-schedule"):
+        hb = (state.get(state_db.SCHEDULER_HEARTBEAT_KEY) or {}).get("last_started_at")
+        if not hb:
+            st.warning("The scheduler has never run on this machine -- these times only take "
+                       "effect where the nse-scheduler service is running (the VPS).")
+        elif (now - dt.datetime.fromisoformat(hb)).total_seconds() > 120:
+            st.error(f"Scheduler last seen {_fmt_ago(hb, now)} -- it looks stopped, so no "
+                     "scheduled job will run. Check `systemctl status nse-scheduler` on the VPS.")
+        else:
+            st.caption(f"Scheduler running (last tick {_fmt_ago(hb, now)}). A job whose time "
+                       "passed while the scheduler was down is caught up later the same day; "
+                       "changing a time to one already past today does not run it today. "
+                       "Each job runs at most once a day.")
+
+        with st.form("job_schedule_form"):
+            hdr = st.columns([3, 1.3, 0.9, 3])
+            for c, t in zip(hdr, ("Job", "Time (HH:MM)", "On", "Last run / next")):
+                c.markdown(f"**{t}**")
+            inputs = {}
+            for key, job in scheduler.JOBS.items():
+                entry = sched[key]
+                c1, c2, c3, c4 = st.columns([3, 1.3, 0.9, 3])
+                days = "Mondays" if job.days == scheduler.MONDAY else "Mon–Fri"
+                c1.markdown(f"{job.label}  \n<span style='font-size:0.8em;opacity:0.7'>"
+                            f"{days} · allowed {job.earliest}–{job.latest}</span>",
+                            unsafe_allow_html=True, help=f"{job.description} Bounds: {job.why_bounds}.")
+                t = c2.text_input("Time", value=entry["time"], key=f"sched_time_{key}",
+                                  label_visibility="collapsed")
+                on = c3.checkbox("On", value=bool(entry.get("enabled", True)),
+                                 key=f"sched_on_{key}", label_visibility="collapsed")
+                inputs[key] = {"time": t.strip(), "enabled": bool(on)}
+                st_row = state.get(key) or {}
+                last = "never"
+                if st_row.get("last_started_at"):
+                    code = st_row.get("last_exit_code")
+                    status = ("running" if st_row.get("last_finished_at") is None
+                              else "ok" if code == 0 else f"failed (code {code})")
+                    last = f"{_fmt_ago(st_row['last_started_at'], now)} · {status}"
+                nxt = scheduler.next_run(key, sched, now)
+                c4.caption(f"{last}  \nnext: {nxt:%a %d %b %H:%M}" if nxt else f"{last}  \nnext: off")
+            saved = st.form_submit_button("Save schedule", type="primary")
+        if saved:
+            errors = scheduler.validate_schedule(inputs)
+            if errors:
+                st.error("Schedule not saved:\n\n" + "\n".join(f"- {e}" for e in errors))
+            else:
+                # Normalise "9:5"-style entries to HH:MM before storing.
+                for v in inputs.values():
+                    v["time"] = scheduler.parse_hhmm(v["time"]).strftime("%H:%M")
+                state_db.update_strategy_config({"job_schedule": inputs})
+                config.STRATEGY["job_schedule"] = inputs
+                st.session_state["_sched_saved"] = True
+                st.rerun()
+        if st.session_state.pop("_sched_saved", False):
+            st.success("Schedule saved.")
+
+
 def page_admin():
     st.markdown(
         '<div class="ov-header"><div><span class="ov-h1">⚙️ Admin</span> '
@@ -2911,8 +2995,20 @@ def page_admin():
                 help="How many top-ranked F&O movers are tracked for a signal each day -- not "
                      "the same as max trades/day above; only some of this pool ever actually "
                      "triggers a trade.")
+            intraday_squareoff = st.text_input(
+                "Squareoff time (HH:MM, IST)",
+                value=istrat.resolve_squareoff_time(config.STRATEGY),
+                help=f"When the engine force-closes every open intraday position; the backtest "
+                     f"exits at this candle's open too, so both stay on the same exit. Allowed "
+                     f"{istrat.SQUAREOFF_EARLIEST}-{istrat.SQUAREOFF_LATEST} on a 5-minute boundary "
+                     f"-- Zerodha auto-squares-off equity MIS at 15:25 (from 7 Dec 2026). 15:10 is "
+                     f"the backtest-validated value. Takes effect at the engine's next start "
+                     f"(the next trading day, unless you restart it).")
             intraday_submitted = st.form_submit_button("Save intraday settings", type="primary")
-        if intraday_submitted:
+        _sq_error = istrat.validate_squareoff_time(intraday_squareoff) if intraday_submitted else None
+        if _sq_error:
+            st.error(f"Squareoff time not saved: {_sq_error}")
+        elif intraday_submitted:
             idb.ensure_capital_seeded("live", float(intraday_live_capital))
             idb.ensure_capital_seeded("paper", float(intraday_paper_capital))
             intraday_updates = {
@@ -2924,10 +3020,14 @@ def page_admin():
                 "intraday_leverage": float(intraday_leverage),
                 "intraday_gap_filter_pct": float(intraday_gap_filter),
                 "intraday_top_n_candidates": int(intraday_top_n),
+                "intraday_squareoff_time": intraday_squareoff.strip(),
             }
             state_db.update_strategy_config(intraday_updates)
             config.STRATEGY.update(intraday_updates)
-            st.success("Intraday settings saved — in effect immediately.")
+            st.success("Intraday settings saved — in effect immediately "
+                       "(squareoff time: from the engine's next start).")
+
+    _render_job_schedule_card()
 
     st.markdown(
         '<p class="ov-card-title" style="margin-top:14px;"><span class="ov-dot" '
@@ -5880,10 +5980,11 @@ def page_intraday_backtest():
         sp3.metric("Candidate pool", f"Top {_p_top_n}")
         sp4.metric("Overnight gap filter", f"±{_p_gap_filter}%")
         sp5, sp6, sp7, sp8 = st.columns(4)
-        sp5.metric("Signal window", f"{istrat.SIGNAL_WINDOW_START}–{istrat.SIGNAL_WINDOW_END}")
+        _p_sq = istrat.resolve_squareoff_time(config.STRATEGY)
+        sp5.metric("Signal window", f"{istrat.SIGNAL_WINDOW_START}–{istrat.signal_window_end(_p_sq)}")
         sp6.metric("New-signal cutoff", str(istrat.NEW_SIGNAL_CUTOFF))
         sp7.metric("Breakout window", f"{istrat.BREAKOUT_WINDOW} candle(s)")
-        sp8.metric("Squareoff", istrat.SQUAREOFF_TIME)
+        sp8.metric("Squareoff", _p_sq)
         sp9, sp10, sp11, sp12 = st.columns(4)
         sp9.metric("Signal vol tolerance", f"{istrat.VOL_THRESHOLD_PCT:.0%}")
         sp10.metric("ATR buffer / period", f"{istrat.ATR_PCT_BUFFER:.0%} / {istrat.ATR_PERIOD}")
@@ -6457,32 +6558,32 @@ def page_fundamentals():
 JOB_TYPES = ["rebalance_scan", "gap_check", "fundamentals_refresh", "screen_run",
             "backtest_run", "intraday_backtest_run"]
 
-# Mirrors deploy/vps/systemd/*.timer's OnCalendar schedules -- kept in sync
-# by hand, not read from systemd itself (this dashboard process has no
-# visibility into the VPS's timer state). weekdays: 0=Mon..6=Sun.
-# screen_run/backtest_run/intraday_backtest_run have no entry -- all three
-# are manual-only buttons (Screener's "Run screen", Backtest's "Run
-# backtest", Intraday Backtest's "Run backtest"), never scheduled.
-_JOB_SCHEDULES = {
-    "rebalance_scan": ([0, 1, 2, 3, 4], 14, 45),
-    "gap_check": ([0, 1, 2, 3, 4], 9, 16),
-    "fundamentals_refresh": ([0], 8, 0),
+# job_runs.job_type -> scheduler.JOBS key, for the job types the scheduler
+# launches. screen_run/backtest_run/intraday_backtest_run have no entry --
+# all three are manual-only buttons, never scheduled.
+_JOB_TYPE_TO_SCHEDULER_KEY = {
+    "rebalance_scan": "rebalance",
+    "gap_check": "gap_check",
+    "fundamentals_refresh": "fundamentals",
 }
 
 
 def _next_scheduled_run(job_type: str, now: dt.datetime | None = None) -> dt.datetime | None:
-    """Next occurrence of job_type's systemd timer schedule, skipping NSE
-    trading holidays (nse_holidays.py) on top of the timer's own weekday
-    filter -- the timer itself fires on every Mon-Fri regardless of NSE
-    holidays (systemd has no notion of them), so this is a display-only
-    projection of when the job would next do something meaningful, not a
-    claim about exactly when systemd will next invoke the service. None
-    for a manual-only job type (no entry in _JOB_SCHEDULES)."""
+    """Next occurrence of job_type's Admin -> Job schedule slot, skipping
+    NSE trading holidays (nse_holidays.py) on top of the job's own weekday
+    filter -- the scheduler launches it on every scheduled weekday and the
+    job itself no-ops on a holiday, so this is a display-only projection
+    of when it would next do something meaningful. None for a manual-only
+    job type, or a scheduled job that's switched off."""
     now = now or dt.datetime.now()
-    sched = _JOB_SCHEDULES.get(job_type)
-    if sched is None:
+    key = _JOB_TYPE_TO_SCHEDULER_KEY.get(job_type)
+    if key is None:
         return None
-    weekdays, hour, minute = sched
+    entry = scheduler.load_schedule(config.STRATEGY.get("job_schedule"))[key]
+    if not entry.get("enabled", True):
+        return None
+    weekdays = scheduler.JOBS[key].days
+    hour, minute = map(int, entry["time"].split(":"))
     candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     for _ in range(21):  # far enough to clear a holiday cluster + a weekly schedule
         if (candidate.weekday() in weekdays and candidate > now
@@ -6509,7 +6610,7 @@ def _format_next_run(job_type: str, now: dt.datetime | None = None) -> str:
 
 def page_job_log():
     _joblog_tip = html_lib.escape(
-        "Every scheduled job (systemd timers on the VPS) and manual "
+        "Every scheduled job (the VPS scheduler, times set in Admin) and manual "
         "background-job button writes a row here -- answers \"did today's "
         "jobs actually run\" without SSH-ing in to read raw logs.")
     st.markdown(
@@ -7039,7 +7140,7 @@ def page_intraday_dashboard():
         "sold on the first candle closing through it (filled at the next "
         "candle's open); once that half books, the runner's stop moves to "
         "breakeven (§5b, entry price) instead of the original stop; the rest "
-        "squares off at 15:10. Paper mode simulates every fill with zero real "
+        f"squares off at {istrat.resolve_squareoff_time(config.STRATEGY)}. Paper mode simulates every fill with zero real "
         "orders; switching to live is a separate, deliberate step (Admin).")
     _mode_badge = ('<span class="ov-badge ov-badge-red">🔴 LIVE</span>' if _mode == "live"
                   else '<span class="ov-badge ov-badge-blue">📝 PAPER</span>')
@@ -7784,7 +7885,8 @@ def page_intraday_logs():
 def page_intraday_tradebook():
     _tip = html_lib.escape(
         "Every intraday position this strategy has opened, split into its "
-        "exit legs (target half + 15:10 runner half, or a single stop leg) "
+        f"exit legs (target half + {istrat.resolve_squareoff_time(config.STRATEGY)} "
+        "runner half, or a single stop leg) "
         "-- separate from the momentum strategy's own Tradebook.")
     st.markdown(
         '<div class="ov-header"><div><span class="ov-h1">📒 Intraday Tradebook</span>'
@@ -8270,6 +8372,23 @@ def _guide_flow(steps: list[tuple[str, str]]) -> str:
     return "".join(parts)
 
 
+_DAY_LABELS = {scheduler.WEEKDAYS: "", scheduler.MONDAY: "Mon "}
+
+
+def _schedule_table_rows(cfg: dict) -> str:
+    """Guide-page rows for every scheduled job, from the live Admin schedule."""
+    sched = scheduler.load_schedule(cfg.get("job_schedule"))
+    rows = []
+    for key, job in scheduler.JOBS.items():
+        entry = sched[key]
+        when = f'{_DAY_LABELS.get(job.days, "")}{entry["time"]}'
+        if not entry.get("enabled", True):
+            when = f"<s>{when}</s> (off)"
+        rows.append(f'<tr><td>{when}</td><td>{html_lib.escape(job.label)}</td>'
+                    f'<td>{html_lib.escape(job.description)}</td></tr>')
+    return "".join(rows)
+
+
 def page_guide():
     st.markdown(_GUIDE_CSS, unsafe_allow_html=True)
     cfg = config.STRATEGY
@@ -8550,12 +8669,7 @@ def page_guide():
                'box above still runs every single day no matter what.</p></div>', unsafe_allow_html=True)
     st.markdown(
         '<table class="guide-table"><tr><th>Time (IST)</th><th>Job</th><th>What it does</th></tr>'
-        '<tr><td>07:00</td><td>Token check</td><td>Confirms the broker login is valid before the market opens</td></tr>'
-        '<tr><td>09:16</td><td>Gap-down check</td><td>Safety net — market-sells anything that gapped straight through its stop overnight</td></tr>'
-        '<tr><td>Mon 08:00</td><td>Fundamentals refresh</td><td>Re-pulls XBRL filings and recomputes every stock\'s value score</td></tr>'
-        '<tr><td>14:55</td><td>Rebalance scan</td><td>The main daily decision — sells, buys, top-ups, stop updates</td></tr>'
-        '<tr><td>14:56</td><td>Paper trade scan</td><td>A fully separate, isolated simulation — never touches real money</td></tr>'
-        '<tr><td>15:31</td><td>Exit-price correction</td><td>Swaps today\'s approximate exit prices for the real fill prices from the broker</td></tr>'
+        + _schedule_table_rows(cfg) +
         '</table></div>', unsafe_allow_html=True)
 
     # ---- Execution & safety nets ---------------------------------------
@@ -8570,7 +8684,8 @@ def page_guide():
     st.markdown(
         '<div class="guide-grid3">'
         '<div class="guide-card"><h4>Auto-execute trades</h4>'
-        f'<p>{"ON" if cfg.get("auto_execute_trades") else "Off"} — when on, the scheduled 14:55 scan places '
+        f'<p>{"ON" if cfg.get("auto_execute_trades") else "Off"} — when on, the scheduled '
+        f'{scheduler.load_schedule(cfg.get("job_schedule"))["rebalance"]["time"]} scan places '
         'its proposed sells/buys/top-ups as real orders with no confirmation click. The dashboard\'s own '
         '"Run today\'s scan" button never auto-places orders regardless of this setting — it\'s always '
         'review-first.</p></div>'
@@ -8580,7 +8695,7 @@ def page_guide():
         'design: this can only ever tighten protection, never place a new order or loosen an existing one.</p></div>'
         '<div class="guide-card"><h4>Gap-down safety net</h4>'
         '<p>A GTT\'s own triggered order is a limit order, which can go unfilled if a stock gaps hard through '
-        'its stop overnight. Each morning at 09:16 this checks for exactly that and fires an immediate market '
+        f'its stop overnight. Each morning at {scheduler.load_schedule(cfg.get("job_schedule"))["gap_check"]["time"]} this checks for exactly that and fires an immediate market '
         'sell instead — the one place this app places a real order with no human in the loop by design.</p></div>'
         '<div class="guide-card"><h4>Catching a silent exit</h4>'
         '<p>If a GTT stop-loss fires at the broker, or you sell something manually outside this app, nothing '
@@ -8589,7 +8704,7 @@ def page_guide():
         'can\'t be told apart from the broker\'s API alone.</p></div>'
         '<div class="guide-card"><h4>Exit-price accuracy</h4>'
         '<p>The moment a position closes, its exit price is only an estimate (the last traded price at the '
-        'moment this app noticed). At 15:31 each day, a dedicated pass fetches the broker\'s own real order '
+        f'moment this app noticed). At {scheduler.load_schedule(cfg.get("job_schedule"))["exit_price_correction"]["time"]} each day, a dedicated pass fetches the broker\'s own real order '
         'book and corrects every trade that closed that day to its true average fill price.</p></div>'
         '<div class="guide-card"><h4>Split / bonus detection</h4>'
         '<p>Checked once daily: if a held stock\'s real broker quantity no longer matches what\'s on file, '
@@ -8686,7 +8801,7 @@ def page_guide():
         ("Breakout entry", "gated 2-candle trigger"),
         ("Sector gate", "re-checked at trigger"),
         ("Target / trail / stop", "manage the open position"),
-        ("15:10 squareoff", "everything flat by day end"),
+        (f"{istrat.resolve_squareoff_time(config.STRATEGY)} squareoff", "everything flat by day end"),
     ]), unsafe_allow_html=True)
 
     st.markdown(
@@ -8809,8 +8924,9 @@ def page_guide():
         'entry candle itself is still forming (an intrabar move, not waiting for that candle to close), '
         'the position exits immediately at the stop price — this applies to live/paper trading only; a '
         'batch backtest can\'t see intrabar ticks, so it instead exits the full position at that candle\'s '
-        f'own close if it breaches the stop. Whatever hasn\'t already closed is squared off at the '
-        f'"{istrat.SQUAREOFF_TIME}"-labeled candle\'s own close — nothing is ever held overnight.</p></div>',
+        f'own close if it breaches the stop. Whatever hasn\'t already closed is squared off at '
+        f'{istrat.resolve_squareoff_time(config.STRATEGY)} (the backtest exits at that candle\'s open, '
+        'the same moment) — nothing is ever held overnight.</p></div>',
         unsafe_allow_html=True)
 
     st.markdown(

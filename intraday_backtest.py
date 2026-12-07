@@ -371,6 +371,10 @@ def run_backtest(start_date: dt.date, end_date: dt.date, capital: float,
     leverage = config.STRATEGY.get("intraday_leverage", strat.LEVERAGE)
     risk_pct_per_trade = config.STRATEGY.get(
         "intraday_risk_pct_per_trade", strat.MAX_RISK_PCT_PER_TRADE * 100) / 100
+    # Same squareoff the live engine uses -- exit at this candle's open, and
+    # signals evaluated only up to the candle before it.
+    squareoff_time = strat.resolve_squareoff_time(config.STRATEGY)
+    window_end = strat.signal_window_end(squareoff_time)
 
     for day_i, day in enumerate(trading_days):
         _progress(f"Scanning {day}...", 0.70 + (day_i / len(trading_days)) * 0.15)
@@ -464,7 +468,7 @@ def run_backtest(start_date: dt.date, end_date: dt.date, capital: float,
             entry = strat.find_entry(dsub, bias, ema21_cache[sym], atr14_cache[sym],
                                      first_low, first_high, sig_range_low, sig_range_high,
                                      ema50_series=ema50_cache.get(sym), fvg_lo=fvg_lo, fvg_hi=fvg_hi,
-                                     window_start=window_start)
+                                     window_start=window_start, window_end=window_end)
             if entry is None:
                 continue
             risk = abs(entry["entry_price"] - entry["stop_price"])
@@ -689,7 +693,8 @@ def run_backtest(start_date: dt.date, end_date: dt.date, capital: float,
                 continue
             ema10_series = ema10_cache.get(sym, pd.Series(dtype=float))
             legs = strat.simulate_exit_v54(dsub, entry["entry_time"], entry["entry_price"],
-                                           entry["stop_price"], direction, ema10_series)
+                                           entry["stop_price"], direction, ema10_series,
+                                           squareoff_time=squareoff_time)
             leg_qtys = strat.leg_quantities(qty, legs)
             side = 1 if direction == strat.LONG else -1
             position_id = f"{day}-{sym}-{entry['entry_time'].strftime('%H%M')}"

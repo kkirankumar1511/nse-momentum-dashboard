@@ -34,6 +34,7 @@ Create a `.env` file next to this one (only needed for that first run):
 import os
 from dotenv import load_dotenv
 
+import scheduler
 import state_db
 
 load_dotenv()
@@ -471,6 +472,19 @@ _STRATEGY_DEFAULTS = {
     "intraday_leverage": 5.0,              # intraday_strategy.LEVERAGE (MIS)
     "intraday_gap_filter_pct": 5.0,        # intraday_strategy.GAP_FILTER_PCT
     "intraday_top_n_candidates": 5,        # intraday_strategy.TOP_N_CANDIDATES
+
+    # Intraday force-squareoff time (real clock, IST) -- also the backtest's
+    # squareoff candle label (exits at that candle's OPEN), so live and
+    # backtest stay on the same exit. Must stay before Zerodha's MIS auto
+    # square-off (15:25 from 2026-12-07; was 15:12 for CAS stocks before) --
+    # Admin validates it against intraday_strategy.SQUAREOFF_LATEST. Kept
+    # at the backtest-validated 15:10 on the 2026-12-07 session change.
+    "intraday_squareoff_time": "15:10",
+
+    # Every scheduled job's time and on/off switch -- see scheduler.JOBS
+    # for the jobs, their defaults and allowed ranges. Admin -> Job
+    # schedule edits this; scheduler.py re-reads it every tick.
+    "job_schedule": scheduler.default_schedule(),
 }
 
 # Keys the Backtest page's run_cfg-builder overrides from its own widgets

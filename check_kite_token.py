@@ -1,6 +1,6 @@
 """
 Standalone daily check: is today's Kite access token still valid? Run
-once each morning (nse-token-check.timer, ~07:00 IST -- well after
+once each morning (scheduler.py's token_check job, 07:00 IST by default -- well after
 Kite's ~6 AM daily token reset and well before the 09:16 gap-check needs
 a working session) and pushes a notification with a direct link to the
 dashboard if it's expired, so there's time to log in before market open

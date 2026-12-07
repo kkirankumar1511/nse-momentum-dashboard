@@ -1,0 +1,21 @@
+[Unit]
+Description=NSE job scheduler (scheduler.py) -- runs every scheduled job (token check, fundamentals, intraday engine, gap-down check, rebalance, exit-price correction) at the times set in Admin -> Job schedule. Replaces the old per-job nse-*.timer units.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nseapp
+WorkingDirectory=/opt/nse-momentum-dashboard
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/nse-momentum-dashboard/.venv/bin/python scheduler.py
+Restart=always
+RestartSec=5
+# Stop/restart only the scheduler itself, never the jobs it launched: a
+# deploy-time restart at 11:00 must not kill the running intraday engine
+# (which holds open positions until its squareoff). The restarted
+# scheduler's once-a-day guard keeps it from launching that job again.
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

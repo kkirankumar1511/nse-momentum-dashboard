@@ -19,8 +19,9 @@ REPO_URL="https://github.com/kkirankumar1511/nse-momentum-dashboard.git"
 BRANCH="master"
 
 echo "== Setting timezone to Asia/Kolkata (IST) =="
-# systemd timers below use IST times (08:30, 09:16, Mon 08:00) -- matching
-# the system timezone avoids needing per-timer TimeZone= directives.
+# scheduler.py (nse-scheduler.service) reads job times as local clock
+# time, and Admin -> Job schedule enters them in IST -- so the box's own
+# timezone must be IST.
 timedatectl set-timezone Asia/Kolkata
 
 echo "== Updating system packages =="
@@ -82,10 +83,10 @@ echo "     scp cache\\state.db root@<this-vps-tailscale-ip>:$APP_DIR/cache/state
 echo "   (create $APP_DIR/cache/ here first: mkdir -p $APP_DIR/cache && chown $APP_USER:$APP_USER $APP_DIR/cache)"
 echo ""
 echo "4. Install the systemd units:"
-echo "     cp $APP_DIR/deploy/vps/systemd/*.service $APP_DIR/deploy/vps/systemd/*.timer /etc/systemd/system/"
+echo "     cp $APP_DIR/deploy/vps/systemd/*.service /etc/systemd/system/"
 echo "     systemctl daemon-reload"
-echo "     systemctl enable --now nse-dashboard.service"
-echo "     systemctl enable --now nse-rebalance.timer nse-gap-check.timer nse-fundamentals.timer nse-token-check.timer nse-intraday-engine.timer"
+echo "     systemctl enable --now nse-dashboard.service nse-push-server.service nse-scheduler.service"
+echo "   (every scheduled job's time is set in the dashboard: Admin -> Job schedule)"
 echo ""
 echo "5. Update your Kite Connect app's Redirect URL and IP allowlist to"
 echo "   point at this VPS instead of your home Tailscale address."

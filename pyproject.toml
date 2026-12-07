@@ -45,6 +45,7 @@ py-modules = [
     "nse_api",
     "nse_holidays",
     "push_server",
+    "scheduler",
     "screener",
     "sector_universe",
     "state_db",

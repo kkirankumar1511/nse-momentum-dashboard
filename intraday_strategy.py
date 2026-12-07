@@ -80,13 +80,52 @@ BREAKOUT_WINDOW = 2  # v5's "gated-2nd-candle" entry (spec §2): window
 ATR_PERIOD = 14
 EMA_SPAN = 21
 REWARD_RISK = 2.0
-# SQUAREOFF_TIME is a CANDLE LABEL (open-time), not a real-clock time --
-# the "15:10"-labeled candle covers 15:10:00-15:14:59 and closes at
-# 15:15:00 real time (Spec v3 §9's explicit audit finding: a live system
-# that naively squares off "at 15:10 real time" exits 5 minutes early on
-# the wrong price). intraday_engine.py's live loop must trigger its
-# force-squareoff at 15:15:00 real time to match this.
+# SQUAREOFF_TIME is both the live engine's real-clock force-squareoff time
+# and the backtest's squareoff CANDLE LABEL -- simulate_exit_v54() exits at
+# that candle's OPEN, i.e. the same instant live squares off (corrected
+# 2026-10-21; before that the backtest used the candle's close, 5 minutes
+# later than live ever exits). This constant is only the fallback: the
+# Admin-editable config.STRATEGY["intraday_squareoff_time"] is what both
+# read, via resolve_squareoff_time().
 SQUAREOFF_TIME = "15:10"
+# Latest allowed squareoff: Zerodha auto-squares-off equity MIS at 15:25
+# (from 2026-12-07, when the CAS-stock 15:12 cutoff was discontinued) --
+# 15:20 keeps a 5-minute buffer for order placement/fill latency.
+SQUAREOFF_EARLIEST = "14:00"
+SQUAREOFF_LATEST = "15:20"
+
+
+def validate_squareoff_time(value: str) -> str | None:
+    """Error message, or None when `value` is a usable squareoff time:
+    HH:MM on a 5-minute candle boundary within SQUAREOFF_EARLIEST..LATEST."""
+    try:
+        t = dt.datetime.strptime(str(value).strip(), "%H:%M").time()
+    except ValueError:
+        return f"'{value}' is not a valid HH:MM time."
+    if t.minute % 5:
+        return f"{t:%H:%M} isn't on a 5-minute candle boundary."
+    lo = dt.datetime.strptime(SQUAREOFF_EARLIEST, "%H:%M").time()
+    hi = dt.datetime.strptime(SQUAREOFF_LATEST, "%H:%M").time()
+    if not lo <= t <= hi:
+        return (f"{t:%H:%M} is outside {SQUAREOFF_EARLIEST}-{SQUAREOFF_LATEST} "
+                f"(Zerodha auto-squares-off MIS at 15:25).")
+    return None
+
+
+def resolve_squareoff_time(cfg: dict) -> str:
+    """The configured squareoff time, falling back to SQUAREOFF_TIME if
+    it's missing or invalid -- never lets a bad config value push the
+    exit past the broker's own cutoff."""
+    value = str(cfg.get("intraday_squareoff_time", SQUAREOFF_TIME)).strip()
+    return SQUAREOFF_TIME if validate_squareoff_time(value) else value
+
+
+def signal_window_end(squareoff_time: str) -> str:
+    """Last candle label find_entry() may evaluate: the candle just before
+    the squareoff candle (15:05 for the default 15:10 squareoff, matching
+    the old fixed SIGNAL_WINDOW_END)."""
+    t = dt.datetime.strptime(squareoff_time, "%H:%M") - dt.timedelta(minutes=5)
+    return t.strftime("%H:%M")
 TOP_N_CANDIDATES = 5  # v5.4: back to top-5 (from v5/v5.3's top-2) -- per
 # explicit instruction, for PAPER trading only. v5.4's own §0 flags an
 # unreconciled conflict: this dashboard's own earlier v3/v5 top-5 re-test
@@ -878,7 +917,8 @@ def find_entry(day: pd.DataFrame, direction: str, ema21_series: pd.Series,
                sig_range_high: float | None = None,
                ema50_series: pd.Series | None = None,
                fvg_lo: float | None = None, fvg_hi: float | None = None,
-               window_start: str = SIGNAL_WINDOW_START) -> dict | None:
+               window_start: str = SIGNAL_WINDOW_START,
+               window_end: str = SIGNAL_WINDOW_END) -> dict | None:
     """Spec v2 §3.2's walk-forward loop, for one candidate on one day.
 
     `day`: that symbol's 5-min OHLCV candles for the day, indexed by
@@ -916,7 +956,7 @@ def find_entry(day: pd.DataFrame, direction: str, ema21_series: pd.Series,
     on a triggered entry, else None (day invalidated, or no signal ever
     triggered by SIGNAL_WINDOW_END). At most one trade per candidate per
     day -- the moment an entry triggers, this returns immediately."""
-    win = day.between_time(window_start, SIGNAL_WINDOW_END)
+    win = day.between_time(window_start, window_end)
     if win.empty:
         return None
 
@@ -1053,7 +1093,8 @@ def diagnose_day(day: pd.DataFrame, direction: str, ema21_series: pd.Series,
                  sig_range_high: float | None = None,
                  ema50_series: pd.Series | None = None,
                  fvg_lo: float | None = None, fvg_hi: float | None = None,
-                 window_start: str = SIGNAL_WINDOW_START) -> dict:
+                 window_start: str = SIGNAL_WINDOW_START,
+                 window_end: str = SIGNAL_WINDOW_END) -> dict:
     """Read-only diagnostic twin of find_entry() -- walks the IDENTICAL
     §3.2/§5l/§5m/§5n loop, candle-by-candle-for-candle, but instead of stopping at
     the first trigger, records WHY every candle that didn't advance the
@@ -1085,7 +1126,7 @@ def diagnose_day(day: pd.DataFrame, direction: str, ema21_series: pd.Series,
     `window_start`: v5.4 §5o -- see find_entry()'s own docstring; pass
     "09:40" for a day whose bias was only resolved by the 09:45 retry.
     """
-    win = day.between_time(window_start, SIGNAL_WINDOW_END)
+    win = day.between_time(window_start, window_end)
     trace: list[dict] = []
     if win.empty:
         return {"trace": trace, "outcome": {"type": "empty", "detail": "No candles in the signal window."}}

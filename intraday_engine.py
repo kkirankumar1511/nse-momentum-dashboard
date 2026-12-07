@@ -1,9 +1,9 @@
 """
 Live/paper orchestration for the "DaysLowVolumnBreakout" intraday
 strategy -- run as `python intraday_engine.py` during real market hours
-(09:15-15:10 IST -- squareoff timed to Zerodha's own 15:12:00
-auto-square-off for F&O-enabled equity MIS, see run_live()'s own
-comment on this), no flags needed for normal/scheduled use: the mode
+(09:15 to the Admin-configured squareoff, 15:10 IST by default --
+config.STRATEGY["intraday_squareoff_time"], kept ahead of Zerodha's
+15:25 MIS auto-square-off, see run_live()'s own comment on this), no flags needed for normal/scheduled use: the mode
 is decided entirely by config.STRATEGY["intraday_live_enabled"] (the
 Admin page checkbox) at each invocation, so a scheduled daily launch
 runs the exact same command every day and automatically trades live
@@ -58,7 +58,7 @@ _REFRESH_WINDOW_DAYS = 3
 # fresh install where those keys haven't been written to the DB yet.
 DEFAULT_PAPER_CAPITAL = 1_000_000.0
 # How often the loop wakes up to check the ticker's in-memory cache and
-# wall-clock conditions (candle boundary, 15:10 squareoff) -- NOT a network
+# wall-clock conditions (candle boundary, squareoff time) -- NOT a network
 # poll cadence any more (see live_ticker.py): trigger/stop/target prices
 # themselves come from live WebSocket ticks the instant they arrive, this
 # just bounds how quickly the loop notices them.
@@ -870,12 +870,12 @@ def step_position_boundary(tracker: CandidateTracker, boundary: pd.Timestamp, no
 
 def force_squareoff(tracker: CandidateTracker, ltp: float, now: dt.datetime, mode: str) -> dict | None:
     """Spec §5.4 -- force-close, time-driven regardless of price. Called
-    by run_live() once its own loop exits at 15:10:00 real time -- a
-    2-minute safety buffer before Zerodha's own 15:12:00 auto-square-off
-    for F&O-enabled equity (CAS cash segment) MIS positions, the actual
-    broker-enforced cutoff this code trades against. Matches the
-    backtest's own squareoff-price convention (simulate_exit_v54(), the
-    "15:10"-labeled candle's OPEN, ~15:10:00 real time -- corrected
+    by run_live() once its own loop exits at the configured squareoff
+    time (15:10:00 by default) -- ahead of Zerodha's 15:25:00 equity MIS
+    auto-square-off (from 2026-12-07; 15:12:00 for CAS stocks before),
+    the actual broker-enforced cutoff this code trades against. Matches
+    the backtest's own squareoff-price convention (simulate_exit_v54(),
+    the squareoff-labeled candle's OPEN, at that same real time -- corrected
     2026-10-21 from the candle's close/15:15:00, which this code never
     actually waits for) -- see run_live()'s own comment on this exact
     point."""
@@ -1136,6 +1136,12 @@ def run_live(mode: str = "paper") -> None:
         DEFAULT_PAPER_CAPITAL)
     idb.ensure_capital_seeded(mode, starting_capital)
 
+    # Read once per run: an Admin change takes effect at the next engine
+    # start. resolve_squareoff_time() falls back to 15:10 on a bad value.
+    squareoff_str = strat.resolve_squareoff_time(config.STRATEGY)
+    squareoff_at = dt.datetime.strptime(squareoff_str, "%H:%M").time()
+    print(f"Squareoff time: {squareoff_str}")
+
     print(f"Waiting for 09:30 ({dt.datetime.now():%H:%M:%S} now)...")
     _wait_until(dt.time(9, 30))
 
@@ -1268,17 +1274,18 @@ def run_live(mode: str = "paper") -> None:
     try:
         last_candle_ts = None
         last_pos_candle_ts = None  # v5.2 trail step's own boundary tracker
-        print("Entering intraday loop (09:30-15:10)...")
+        print(f"Entering intraday loop (09:30-{squareoff_str})...")
         while True:
             now = dt.datetime.now()
             # Zerodha (the broker this account trades through) auto-
-            # square-offs MIS positions on F&O-enabled equity (cash
-            # segment, CAS) at 15:12:00 real time -- a hard broker-side
-            # risk-management cutoff, not something this code can trade
-            # past. Exiting this loop at 15:10:00 leaves a 2-minute
-            # safety buffer for order placement/fill latency before that
-            # cutoff -- force_squareoff() fires right at this moment, at
-            # whatever the real-time LTP is. CORRECTED 2026-10-21: the
+            # square-offs equity MIS positions at 15:25:00 real time
+            # (from 2026-12-07; it was 15:12:00 for CAS/F&O stocks before
+            # the unified 15:30 session) -- a hard broker-side cutoff,
+            # not something this code can trade past. Exiting this loop
+            # at the configured squareoff (15:10:00 by default, Admin
+            # caps it at 15:20) leaves a buffer for order placement/fill
+            # latency before that cutoff -- force_squareoff() fires right
+            # at this moment, at whatever the real-time LTP is. CORRECTED 2026-10-21: the
             # backtest's own squareoff-price convention (simulate_exit_
             # v54(), Spec v3 §9) used to use the "15:10"-labeled candle's
             # CLOSE (the price at 15:15:00, five minutes further along
@@ -1288,7 +1295,7 @@ def run_live(mode: str = "paper") -> None:
             # instead (~15:10:00, matching this loop's own real-time
             # exit), so there's no longer a real divergence between what
             # the backtest measures and what live/paper can achieve here.
-            if now.time() >= dt.time(15, 10):
+            if now.time() >= squareoff_at:
                 break
 
             boundary = _last_closed_candle_label(now)
@@ -1511,8 +1518,8 @@ def run_live(mode: str = "paper") -> None:
 
             time.sleep(CHECK_INTERVAL_SECONDS)
 
-        print("15:10 -- squaring off any remaining open positions "
-             "(2-min buffer before Zerodha's 15:12 auto-square-off)...")
+        print(f"{squareoff_str} -- squaring off any remaining open positions "
+             "(ahead of Zerodha's 15:25 MIS auto-square-off)...")
         for t in trackers:
             if t.position_id is None:
                 continue

@@ -333,6 +333,20 @@ CREATE TABLE IF NOT EXISTS entry_confirm_streak (
     streak INTEGER NOT NULL DEFAULT 0,
     last_confirmed_date TEXT NOT NULL
 );
+
+-- scheduler.py's own bookkeeping -- one row per scheduled job (see
+-- scheduler.JOBS), plus a single '__heartbeat__' row whose last_started_at
+-- is the scheduler loop's most recent tick. last_run_date is the
+-- once-per-day guard (a restart or an Admin time edit can never launch
+-- the same job twice in one day); the heartbeat is what lets a restarted
+-- scheduler catch up a job whose time passed while it was down.
+CREATE TABLE IF NOT EXISTS scheduler_state (
+    job TEXT PRIMARY KEY,
+    last_run_date TEXT,
+    last_started_at TEXT,
+    last_finished_at TEXT,
+    last_exit_code INTEGER
+);
 """
 
 
@@ -1749,6 +1763,61 @@ def get_strategy_config(defaults: dict) -> dict:
     return {**defaults, **stored, **missing}
 
 
+def get_strategy_value(key: str, default=None):
+    """One strategy_config value straight from the DB, bypassing the
+    import-time config.STRATEGY snapshot -- for long-running processes
+    (scheduler.py) that must see an Admin edit without restarting."""
+    conn = get_conn()
+    row = conn.execute("SELECT value FROM strategy_config WHERE key = ?", (key,)).fetchone()
+    conn.close()
+    return json.loads(row["value"]) if row else default
+
+
+# ---------------------------------------------------------------------------
+# scheduler.py bookkeeping -- see the scheduler_state table comment above.
+# ---------------------------------------------------------------------------
+
+SCHEDULER_HEARTBEAT_KEY = "__heartbeat__"
+
+
+def get_scheduler_state() -> dict[str, dict]:
+    conn = get_conn()
+    rows = conn.execute("SELECT * FROM scheduler_state").fetchall()
+    conn.close()
+    return {r["job"]: dict(r) for r in rows}
+
+
+def scheduler_heartbeat(now: dt.datetime) -> None:
+    conn = get_conn()
+    conn.execute(
+        "INSERT INTO scheduler_state (job, last_started_at) VALUES (?, ?) "
+        "ON CONFLICT(job) DO UPDATE SET last_started_at = excluded.last_started_at",
+        (SCHEDULER_HEARTBEAT_KEY, now.isoformat(timespec="seconds")))
+    conn.commit()
+    conn.close()
+
+
+def scheduler_job_started(job: str, now: dt.datetime) -> None:
+    conn = get_conn()
+    conn.execute(
+        "INSERT INTO scheduler_state (job, last_run_date, last_started_at, "
+        "last_finished_at, last_exit_code) VALUES (?, ?, ?, NULL, NULL) "
+        "ON CONFLICT(job) DO UPDATE SET last_run_date = excluded.last_run_date, "
+        "last_started_at = excluded.last_started_at, last_finished_at = NULL, "
+        "last_exit_code = NULL",
+        (job, now.date().isoformat(), now.isoformat(timespec="seconds")))
+    conn.commit()
+    conn.close()
+
+
+def scheduler_job_finished(job: str, now: dt.datetime, exit_code: int) -> None:
+    conn = get_conn()
+    conn.execute("UPDATE scheduler_state SET last_finished_at = ?, last_exit_code = ? "
+                 "WHERE job = ?", (now.isoformat(timespec="seconds"), exit_code, job))
+    conn.commit()
+    conn.close()
+
+
 def update_strategy_config(updates: dict) -> None:
     """Upserts the given {key: value} pairs -- used by the Admin page's
     strategy settings form. Only ever called with keys that already exist
@@ -2163,7 +2232,7 @@ def get_trades(symbol: str | None = None, status: str | None = None,
     latest_recommended_stop -- COALESCE(p.recommended_stop, p.current_stop):
     p.recommended_stop is the trailing-stop value compute_stop_updates()
     recalculates once per day, as part of whenever the rebalance scan next
-    runs (scheduled time has moved before -- see nse-rebalance.timer -- so
+    runs (its time is Admin-editable -- see scheduler.JOBS["rebalance"] -- so
     deliberately not hardcoded here), using that day's ATR, NOT yet
     necessarily pushed to the real broker GTT (see apply_stop_update()).
     For a position bought since the last scan ran, that's still NULL, so
