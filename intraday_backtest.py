@@ -162,7 +162,21 @@ def _entry_candle_stop_hit(symbol: str, entry_ts: pd.Timestamp, candle: pd.Serie
             return None
         _write_cache(path, m)
     m = m[(m.index >= entry_ts) & (m.index < entry_ts + pd.Timedelta(minutes=5))]
-    reached = (m["high"] >= entry) if long_ else (m["low"] <= entry)
+    if m.empty:
+        stats["unavailable"] += 1
+        return None
+    # Kite back-adjusts history for later corporate actions (dividends
+    # included), so freshly fetched minute data can sit a few % off the
+    # 5-min cache written earlier (ONGC/PETRONET: ~3%). Rescale onto the
+    # 5-min candle, then require the rescaled range to agree with it.
+    f = float(candle["close"]) / float(m["close"].iloc[-1])
+    m = m[["open", "high", "low", "close"]] * f
+    tol = 0.002 * float(candle["close"])
+    if (abs(m["high"].max() - float(candle["high"])) > tol
+            or abs(m["low"].min() - float(candle["low"])) > tol):
+        stats["unavailable"] += 1
+        return None
+    reached = (m["high"] >= entry - 1e-9) if long_ else (m["low"] <= entry + 1e-9)
     if m.empty or not reached.any():
         stats["unavailable"] += 1
         return None
