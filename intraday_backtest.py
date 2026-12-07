@@ -37,6 +37,7 @@ case today was still live when it was last written.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import time
 
@@ -257,6 +258,64 @@ def _load_or_fetch_daily(symbol: str, warmup_from: dt.date, fetch_to: dt.date) -
     return merged
 
 
+ADJ_MISMATCH_TOL = 0.005  # monthly-median |daily close / last 5-min close - 1|
+# Symbols whose two caches still differ by more than the tolerance right
+# after a fresh, same-moment re-fetch of both (thinly traded names where
+# the official close is genuinely not the last 5-min close) -- recorded
+# with that gap so they're not re-fetched on every run. A gap that moves
+# away from the recorded value means new drift, and is repaired again.
+ADJ_VERIFIED_PATH = os.path.join(CACHE_DIR, "adjustment_verified.json")
+
+
+def _adj_verified() -> dict:
+    try:
+        with open(ADJ_VERIFIED_PATH) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_adj_verified(d: dict) -> None:
+    os.makedirs(os.path.dirname(ADJ_VERIFIED_PATH), exist_ok=True)
+    with open(ADJ_VERIFIED_PATH, "w") as fh:
+        json.dump(d, fh, indent=1, sort_keys=True)
+
+
+def _adjustment_mismatch(c5: pd.DataFrame, d: pd.DataFrame) -> float:
+    """Worst monthly-median gap between a symbol's daily close and its own
+    last 5-min close of the day, as a fraction. Kite back-adjusts ALL
+    history for later dividends/splits/bonuses on every fetch; the daily
+    cache is re-fetched whole while the 5-min cache only appends new
+    days, so after a corporate action the two drift apart (measured
+    2026-12-08 on the VPS cache: ONGC daily ~3.4% below its 5-min,
+    TECHM's halved). first15_return() divides one by the other, so a
+    gap like that reads as a fake +3% move every single day -- ONGC/
+    PETRONET/COALINDIA ranked top LONG on 60 of 564 trades of a 2-year
+    run. Same-source closes normally agree to ~0.1-0.2%."""
+    if c5.empty or d.empty:
+        return 0.0
+    last5 = c5["close"].groupby(c5.index.normalize()).last()
+    dc = d["close"].copy()
+    dc.index = dc.index.normalize()
+    common = last5.index.intersection(dc.index)
+    if len(common) < 5:
+        return 0.0
+    r = (dc.loc[common] / last5.loc[common]).astype(float)
+    return float((r.groupby(r.index.to_period("M")).median() - 1).abs().max())
+
+
+def _refetch_consistent(symbol: str, warmup_from: dt.date, fetch_to: dt.date) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Re-downloads BOTH caches for `symbol` in one go, so they carry the
+    same back-adjustment, and overwrites them (no merge with old rows)."""
+    c5 = kite_client.fetch_intraday_candles_range(symbol, warmup_from, fetch_to)
+    d = kite_client.fetch_daily_candles(symbol, days=(dt.date.today() - warmup_from).days + 5)
+    if c5.empty or d.empty:
+        raise RuntimeError(f"{symbol}: re-fetch for adjustment repair came back empty")
+    _write_cache(_cache_path("5min", symbol), c5)
+    _write_cache(_cache_path("daily", symbol), d)
+    return c5, d
+
+
 def _fetch_universe(symbols: list[str], candles5: dict, daily: dict,
                     warmup_from: dt.date, fetch_to: dt.date,
                     tick=None, stage: str = "Fetching candles") -> None:
@@ -270,11 +329,26 @@ def _fetch_universe(symbols: list[str], candles5: dict, daily: dict,
     checked often enough to actually feel responsive."""
     todo = [s for s in symbols if s not in candles5]
     failed: list[str] = []
+    verified = _adj_verified()
     for i, sym in enumerate(todo):
         t0 = time.time()
         try:
             candles5[sym] = _load_or_fetch_5min(sym, warmup_from, fetch_to)
             daily[sym] = _load_or_fetch_daily(sym, warmup_from, fetch_to)
+            gap = _adjustment_mismatch(candles5[sym], daily[sym])
+            if gap > ADJ_MISMATCH_TOL and abs(verified.get(sym, -1.0) - gap) > 0.001:
+                print(f"[intraday_backtest] {sym}: daily vs 5-min cache differ by up to "
+                      f"{gap * 100:.1f}% (corporate-action adjustment drift) -- re-fetching both")
+                c5_new, d_new = _refetch_consistent(sym, warmup_from, fetch_to)
+                gap2 = _adjustment_mismatch(c5_new, d_new)
+                if gap2 > ADJ_MISMATCH_TOL:
+                    print(f"[intraday_backtest] {sym}: still {gap2 * 100:.1f}% apart after a fresh "
+                          f"re-fetch -- genuine close difference, recorded (not re-fetched again)")
+                    verified[sym] = round(gap2, 5)
+                    _save_adj_verified(verified)
+                candles5[sym] = c5_new[(c5_new.index.normalize() >= pd.Timestamp(warmup_from))
+                                       & (c5_new.index.normalize() <= pd.Timestamp(fetch_to))]
+                daily[sym] = d_new
             # Kite's historical API is rate-limited to ~3 req/s (same
             # convention as kite_client.fetch_universe_candles's own
             # pause=0.35). _load_or_fetch_*'s own inter-CHUNK sleep only
