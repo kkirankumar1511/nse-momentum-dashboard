@@ -646,6 +646,55 @@ def _initial_stop(entry_price: float, atr_now: float, cfg: dict, sym: str, date,
     return atr_stop
 
 
+def _long_regime_bench(bench: pd.DataFrame, cfg: dict) -> pd.DataFrame | None:
+    """NIFTY 50 history reaching cfg["history_days"] further back than
+    `bench` itself -- the same lookback live_rebalance gives its own regime
+    EMA. None when it can't be fetched, or when it doesn't match `bench`
+    on the overlapping dates (synthetic data, a different index)."""
+    try:
+        import kite_client
+        first = pd.Timestamp(bench.index[0]).date()
+        days = (dt.date.today() - first).days + int(cfg.get("history_days", 1200))
+        long_b = kite_client.benchmark_candles(days)
+    except Exception:
+        return None
+    if long_b is None or long_b.empty:
+        return None
+    long_b = _tz_naive(long_b)
+    lb = long_b["close"].groupby(long_b.index.normalize()).last()
+    sb = _tz_naive(bench)["close"]
+    sb = sb.groupby(sb.index.normalize()).last()
+    common = lb.index.intersection(sb.index)
+    if len(common) < 20 or float(((lb[common] / sb[common]) - 1).abs().median()) > 0.001:
+        return None
+    return long_b
+
+
+def _regime_above_series(bench: pd.DataFrame, cfg: dict,
+                         regime_bench: pd.DataFrame | None = None) -> pd.Series:
+    """bench close > its regime_ema_period EMA, one bool per bench row.
+
+    The EMA is computed over a LONG NIFTY history (regime_bench, else
+    _long_regime_bench), not just the backtest's own bench window: an
+    EMA200 seeded only ~1.4 years back hasn't converged. Live 2026-11-04,
+    NIFTY closed at 23,960.6 -- live's EMA (1,200 days of history) was
+    23,904.6 (above, full slots), the backtest's (history from Jun 2025)
+    23,960.7 (below by 0.1, half slots), so the backtest bought a day late.
+    Falls back to bench itself when no long history is available."""
+    period = cfg.get("regime_ema_period", 200)
+    fallback = bench["close"] > indicators.ema(bench["close"], period)
+    src = regime_bench if regime_bench is not None else _long_regime_bench(bench, cfg)
+    if src is None or src.empty:
+        return fallback
+    src = _tz_naive(src)
+    above = (src["close"] > indicators.ema(src["close"], period))
+    by_day = above.groupby(above.index.normalize()).last()
+    bench_days = _tz_naive(bench).index.normalize()
+    vals = [bool(by_day[d]) if d in by_day.index else bool(fb)
+            for d, fb in zip(bench_days, fallback.values)]
+    return pd.Series(vals, index=bench.index)
+
+
 def run_backtest(candles: dict, bench: pd.DataFrame,
                  cfg: dict | None = None,
                  initial_capital: float = 1_000_000,
@@ -674,8 +723,19 @@ def run_backtest(candles: dict, bench: pd.DataFrame,
                  mtf_topup_enabled: bool = False,
                  mtf_topup_r_multiple: float = 1.0,
                  mtf_topup_pct: float = 0.20,
-                 mtf_topup_repeat: bool = False) -> dict:
+                 mtf_topup_repeat: bool = False,
+                 regime_bench: pd.DataFrame | None = None,
+                 rerank_on_open_slot: bool = True) -> dict:
     """Monthly-rebalanced long-only backtest.
+
+    regime_bench: optional long NIFTY 50 history for the regime filter's
+    EMA; None fetches one (see _regime_above_series) and falls back to
+    `bench` if that isn't possible.
+
+    rerank_on_open_slot (default True): on a non-rebalance day with a free
+    slot, re-rank the universe and fill from that day's ranking, as the
+    live daily run does. False reproduces the old fill-from-last-
+    rebalance's-list behaviour.
 
     track_daily_positions: off by default, zero cost when off. When True,
     the return dict's "daily_positions" is a long-format DataFrame (one
@@ -1037,8 +1097,7 @@ def run_backtest(candles: dict, bench: pd.DataFrame,
     # reason: a causal ewm at position i depends only on rows [0..i]).
     bench_above_regime_ema = None
     if cfg.get("regime_filter_enabled", False) or mtf_regime_gated:
-        regime_ema = indicators.ema(bench["close"], cfg.get("regime_ema_period", 200))
-        bench_above_regime_ema = bench["close"] > regime_ema
+        bench_above_regime_ema = _regime_above_series(bench, cfg, regime_bench)
 
     dates = bench.index.sort_values()
     dates = dates[warmup_days:]
@@ -1093,6 +1152,17 @@ def run_backtest(candles: dict, bench: pd.DataFrame,
     # confirm-pool, reset to 0 the event it drops out. Persists across the
     # whole backtest, updated once per rebalance event below.
     candidate_streak: dict[str, int] = {}
+    have_ranking = False
+
+    def _rank_asof(date):
+        return rank_universe_asof(
+            candles, bench, date, cfg,
+            fundamentals_history=fundamentals_history, score_cache=score_cache,
+            sector_candles=sector_candles, sector_membership=sector_membership,
+            long_candles=long_candles, precomputed=precomputed,
+            precomputed_pivots=precomputed_pivots, precomputed_mad=precomputed_mad,
+            precomputed_weekly_monthly=precomputed_weekly_monthly,
+            precomputed_weekly_monthly_ok=precomputed_weekly_monthly_ok)
 
     def close_position(sym, price, date, reason):
         nonlocal cash
@@ -1410,14 +1480,8 @@ def run_backtest(candles: dict, bench: pd.DataFrame,
         # 2) monthly rebalance: recompute the universe, drop trend/rank
         # failures, and refresh the standing watchlist (see step 2b).
         if date in rb_dates:
-            ranked = rank_universe_asof(
-                candles, bench, date, cfg,
-                fundamentals_history=fundamentals_history, score_cache=score_cache,
-                sector_candles=sector_candles, sector_membership=sector_membership,
-                long_candles=long_candles, precomputed=precomputed,
-                precomputed_pivots=precomputed_pivots, precomputed_mad=precomputed_mad,
-                precomputed_weekly_monthly=precomputed_weekly_monthly,
-                precomputed_weekly_monthly_ok=precomputed_weekly_monthly_ok)
+            ranked = _rank_asof(date)
+            have_ranking = True
             if not ranked.empty:
                 candidates = ranked[ranked["all_gates"]]
                 keep_zone = set(candidates.head(cfg["max_positions"] * 2).index)
@@ -1456,6 +1520,26 @@ def run_backtest(candles: dict, bench: pd.DataFrame,
                         candidate_streak[sym] = candidate_streak.get(sym, 0) + 1
                     watchlist = {sym: row for sym, row in watchlist.items()
                                 if candidate_streak.get(sym, 0) >= confirm_days}
+
+        # 2a) mid-week re-rank (rerank_on_open_slot, on by default): live
+        # runs the full screener every day and fills a freed slot from
+        # THAT day's ranking, but sells only on rebalance days. Without
+        # this the backtest filled mid-week slots from the list frozen at
+        # the last rebalance -- e.g. 2026-11-26 live re-ranked and bought
+        # PNB, the backtest took BANKINDIA from its 20 Nov list. Only
+        # re-ranks on days a slot is actually open (no sells here).
+        if (rerank_on_open_slot and have_ranking and date not in rb_dates
+                and len(positions) < effective_max_positions):
+            ranked_today = _rank_asof(date)
+            if not ranked_today.empty:
+                ranked = ranked_today
+                candidates = ranked[ranked["all_gates"]]
+                watchlist = {sym: row for sym, row in candidates.iterrows()
+                            if sym not in positions}
+                current_candidate_syms = list(candidates.index)
+                if cfg.get("entry_confirm_days", 0):
+                    watchlist = {sym: row for sym, row in watchlist.items()
+                                if candidate_streak.get(sym, 0) >= cfg["entry_confirm_days"]}
 
         # 2b) fill any open slot from the standing watchlist -- every day,
         # not just at rebalance, so freed-up capital gets redeployed right
