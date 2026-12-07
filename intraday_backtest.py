@@ -486,7 +486,7 @@ def run_backtest(start_date: dt.date, end_date: dt.date, capital: float,
             risk = abs(entry["entry_price"] - entry["stop_price"])
             by_day.setdefault(day, []).append({
                 "symbol": sym, "direction": bias, "rank": rank, "dsub": dsub,
-                "entry": entry, "risk": risk})
+                "entry": entry, "risk": risk, "entry_checkpoint": entry_checkpoint})
 
         # A day can clear day_bias and produce candidates (recorded in
         # candidate_rows above, visible in the "Daily candidates"
@@ -527,7 +527,7 @@ def run_backtest(start_date: dt.date, end_date: dt.date, capital: float,
         _fetch_universe(new_sector_syms, candles5, daily, warmup_from, fetch_to,
                         tick=lambda f, s: _progress(s, 0.86 + f * 0.03), stage=_sector_fetch_stage)
 
-    sector_ratio_cache: dict[tuple[str, dt.date], float | None] = {}
+    sector_ratio_cache: dict[tuple[str, dt.date, str], float | None] = {}
 
     # v5.4 spec copy 8 §0.3.4's three-part rule, part 3: a floor below
     # which a sector's ratio is never trusted however clean the resolved
@@ -537,7 +537,7 @@ def run_backtest(start_date: dt.date, end_date: dt.date, capital: float,
     # 2 (how much slack a LARGE sector gets for one stale member) is
     # still an OPEN question in that spec -- not implemented here,
     # staying strict until it's actually measured rather than guessed.
-    def _sector_ratio(sec: str, day: dt.date) -> float | None:
+    def _sector_ratio(sec: str, day: dt.date, entry_checkpoint: str = "09:30") -> float | None:
         """v5.4 spec copy 8 §0.3's three-part rule -- supersedes the old
         "fail closed on ANY missing constituent" rule (commit 33dee03),
         which was measured to cost ~50 CAGR points over 5 years on this
@@ -566,8 +566,16 @@ def run_backtest(start_date: dt.date, end_date: dt.date, capital: float,
            exactly the NAUKRI failure mode.
         3. MIN_SECTOR_MEMBERS floor (see above) -- part 2 alone can't
            protect a thin sector; NAUKRI's 4-of-27 passed an "every
-           resolved member agrees" check too, just among the wrong 4."""
-        key = (sec, day)
+           resolved member agrees" check too, just among the wrong 4.
+
+        Read at the candidate's OWN entry checkpoint's candle, exactly as
+        live does: intraday_engine.py resolves a candidate's sector gate
+        from the snapshot taken at the checkpoint that admitted it (the
+        09:45 retry snapshot on a retry day, 09:35/09:40/09:45 for a
+        rolling entrant). Always reading 09:25 here diverged from live on
+        retry days (DIXON 2026-12-04: 0.556 at 09:25 vs 0.273 at 09:40)."""
+        key = (sec, day, entry_checkpoint)
+        _h, _m = (int(x) for x in strat.checkpoint_candle(entry_checkpoint).split(":"))
         if key not in sector_ratio_cache:
             members = sector_members.get(sec, [])
             day_ts = pd.Timestamp(day)
@@ -581,7 +589,7 @@ def run_backtest(start_date: dt.date, end_date: dt.date, capital: float,
                 first_bar[m] = fb
                 if fb > day:
                     continue  # proven not yet listed -- no price lookup needed
-                row = _candle_at(candles5, m, day_ts, 9, 25)
+                row = _candle_at(candles5, m, day_ts, _h, _m)
                 pc = _prev_close(daily, m, day_ts)
                 if row is not None:
                     close_0925[m] = float(row["close"])
@@ -598,7 +606,7 @@ def run_backtest(start_date: dt.date, end_date: dt.date, capital: float,
         if sec is None:
             row["sector"], row["sector_ratio"], row["sector_gate_pass"] = None, None, None
             continue
-        ratio = _sector_ratio(sec, row["date"])
+        ratio = _sector_ratio(sec, row["date"], row["entry_checkpoint"])
         row["sector"] = sec
         row["sector_ratio"] = round(ratio, 3) if ratio is not None else None
         row["sector_gate_pass"] = (strat.sector_gate_pass(ratio, row["direction"])
@@ -613,7 +621,7 @@ def run_backtest(start_date: dt.date, end_date: dt.date, capital: float,
             if sec is None:
                 n_dropped_no_sector += 1
                 continue
-            ratio = _sector_ratio(sec, day)  # already cached from the candidate_rows pass above
+            ratio = _sector_ratio(sec, day, c["entry_checkpoint"])  # already cached from the candidate_rows pass above
             if ratio is not None and strat.sector_gate_pass(ratio, c["direction"]):
                 c["sector"] = sec
                 c["sector_ratio"] = ratio
