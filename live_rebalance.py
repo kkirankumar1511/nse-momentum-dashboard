@@ -857,8 +857,23 @@ def propose_rebalance(available_cash: float, cfg: dict | None = None,
         held_still_candidates = [sym for sym in candidates.index if sym in still_held]
         allocator_syms = new_candidate_syms + held_still_candidates
         prices = {sym: float(candidates.loc[sym, "price"]) for sym in allocator_syms}
-        held_info = {sym: (int(held.loc[sym, "quantity"]), prices[sym])
-                    for sym in held_still_candidates}
+        # EVERY still-held position goes in held_info, not just the ones
+        # still passing today's gates: the allocator derives its open-slot
+        # count as max_positions - len(held), so leaving a kept-but-no-
+        # longer-gate-passing holding out invented a phantom open slot and
+        # reserved ~80% of a target for it (26 Nov 2026: PNB got Rs.151 of
+        # an Rs.11,971 pool). Matches backtest.py, which passes every
+        # position. Top-ups stay limited to held_still_candidates -- the
+        # allocator only tops up symbols that are also in allocator_syms.
+        held_info = {}
+        for sym in still_held:
+            if sym in prices:
+                px = prices[sym]
+            elif sym in ranked.index:
+                px = float(ranked.loc[sym, "price"])
+            else:
+                px = float(held.loc[sym, "average_price"])
+            held_info[sym] = (int(held.loc[sym, "quantity"]), px)
         alloc = screener.allocate_equal_weight_buys(
             allocator_syms, prices, held_info, cash_pool=cash_pool,
             total_equity=total_equity, max_positions=cfg["max_positions"],
