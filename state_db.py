@@ -2040,7 +2040,10 @@ def job_run(job_type: str, trigger_type: str):
         # the screen, so a push for that would just be noise.
         if job_type == "rebalance_scan" and trigger_type == "scheduled":
             title = "KK Trading -- rebalance complete"
-            message = result.get("summary") or "Rebalance scan finished."
+            # notify_message: live_rebalance.main()'s per-order body
+            # (rebalance_notification()); summary stays the Job Log's line.
+            message = (result.get("notify_message") or result.get("summary")
+                       or "Rebalance scan finished.")
             for dead in notify.send_webpush_all(get_push_subscriptions(),
                                                 title, message, notify.DASHBOARD_URL):
                 delete_push_subscription(dead)

@@ -34,6 +34,7 @@ from __future__ import annotations
 import datetime as dt
 import math
 import os
+import re
 import time
 
 import pandas as pd
@@ -452,6 +453,98 @@ def _retry_insufficient_funds(df: pd.DataFrame, succeeded: list[str], failed: di
     failed = {s: e for s, e in failed.items() if s not in retry_syms}
     failed.update(r_failed)
     return lines, succeeded, failed
+
+
+_ORDER_LOG_RE = re.compile(r"✅ (\S+): order (\d+)")
+_FINAL_ORDER_STATES = {"COMPLETE", "REJECTED", "CANCELLED"}
+
+
+def _order_ids_from_log(lines: list[str]) -> dict[str, str]:
+    """{symbol: order_id} from execute_sells/buys/top_ups' own log lines
+    (the only place they report the id). A retry's line comes later in
+    the list, so it overwrites the failed first attempt's id."""
+    out = {}
+    for ln in lines:
+        m = _ORDER_LOG_RE.search(ln)
+        if m:
+            out[m.group(1)] = m.group(2)
+    return out
+
+
+def _fetch_order_fills(order_ids: list[str], wait_s: float = 15.0) -> dict[str, dict]:
+    """{order_id: {"status", "avg_price", "filled_qty"}} from Kite's order
+    book, waiting up to wait_s for MARKET orders to reach a final state so
+    the notification can show the real fill price. Best-effort: {} on any
+    error -- the notification then falls back to the proposal's price."""
+    if not order_ids:
+        return {}
+    wanted = {str(o) for o in order_ids}
+    deadline = time.time() + wait_s
+    while True:
+        try:
+            orders = kite_client.get_orders()
+        except Exception:
+            return {}
+        fills = {}
+        if not orders.empty:
+            for r in orders[orders["order_id"].astype(str).isin(wanted)].to_dict("records"):
+                fills[str(r["order_id"])] = {
+                    "status": r.get("status"),
+                    "avg_price": float(r.get("average_price") or 0),
+                    "filled_qty": int(r.get("filled_quantity") or 0)}
+        done = len(fills) == len(wanted) and all(
+            f["status"] in _FINAL_ORDER_STATES for f in fills.values())
+        if done or time.time() >= deadline:
+            return fills
+        time.sleep(2)
+
+
+def rebalance_notification(result: dict, executed: dict | None = None,
+                           fills: dict | None = None) -> str:
+    """Push-notification body for a rebalance run: a counts line, then one
+    line per order. executed is None when nothing was placed (auto-execute
+    off, or a preview); otherwise {"sells"|"buys"|"top_ups": {"ok": [syms],
+    "failed": {sym: error}, "ids": {sym: order_id}}}. fills comes from
+    _fetch_order_fills()."""
+    fills = fills or {}
+    sections = [("sells", "SELL", "qty", "-"), ("buys", "BUY", "qty", ""),
+                ("top_ups", "TOP-UP", "extra_qty", "+")]
+    counts = (f"{len(result['buys'])} buys · {len(result['top_ups'])} top-ups · "
+              f"{len(result['sells'])} sells · {len(result['stop_updates'])} stop updates")
+    lines = [counts]
+    for key, label, qty_col, sign in sections:
+        df = result[key]
+        if df.empty:
+            continue
+        ex = (executed or {}).get(key, {"ok": [], "failed": {}, "ids": {}})
+        for r in df.to_dict("records"):
+            sym, qty = r["symbol"], int(r[qty_col])
+            px = r.get("price")
+            if executed is None:
+                at = f" @ ~₹{px:,.2f} = ₹{qty * px:,.0f}" if px else " @ market"
+                lines.append(f"• {label} {sym} {sign}{qty}{at} (not placed)")
+                continue
+            if sym in ex["failed"]:
+                lines.append(f"❌ {label} {sym} {sign}{qty} FAILED: {str(ex['failed'][sym])[:80]}")
+                continue
+            if sym not in ex["ok"]:
+                lines.append(f"⚠️ {label} {sym} {sign}{qty}: no order placed")
+                continue
+            oid = ex["ids"].get(sym)
+            f = fills.get(str(oid)) if oid else None
+            status = (f or {}).get("status") or "placed"
+            if f and f["filled_qty"] > 0 and f["avg_price"] > 0:
+                qty, px, approx = f["filled_qty"], f["avg_price"], ""
+            else:
+                approx = "~"
+            at = f" @ {approx}₹{px:,.2f} = ₹{qty * px:,.0f}" if px else " @ market"
+            icon = "✅" if status == "COMPLETE" else ("❌" if status in ("REJECTED", "CANCELLED") else "⏳")
+            lines.append(f"{icon} {label} {sym} {sign}{qty}{at} · {status}"
+                         + (f" · #{oid}" if oid else ""))
+    if len(lines) == 1:
+        lines.append("No orders today.")
+    lines.append(f"Cash pool ₹{result['cash_pool']:,.0f} · target ₹{result['target_per_slot']:,.0f}/slot")
+    return "\n".join(lines)
 
 
 def cash_available_for_swing(raw_available_cash: float, cfg: dict | None = None) -> float:
@@ -1490,9 +1583,12 @@ def main():
             log("\n-- Auto-executing trades (auto_execute_trades=True) --")
             run_id = result.get("run_id")
             open_slots = result["open_slots"]
+            executed = {}
             if not result["sells"].empty:
                 sell_log, sold, sell_failed = execute_sells(result["sells"])
                 log("\n".join(sell_log))
+                executed["sells"] = {"ok": sold, "failed": sell_failed,
+                                     "ids": _order_ids_from_log(sell_log)}
                 state_db.mark_rebalance_sells_executed(run_id, sold)
                 state_db.mark_rebalance_sells_failed(run_id, sell_failed)
                 open_slots += len(sold)
@@ -1515,6 +1611,8 @@ def main():
                     result["buys"], bought, buy_failed, "qty", execute_buys)
                 if retry_log:
                     log("\n".join(retry_log))
+                executed["buys"] = {"ok": bought, "failed": buy_failed,
+                                    "ids": _order_ids_from_log(buy_log + retry_log)}
                 state_db.mark_rebalance_buys_executed(run_id, bought)
                 state_db.mark_rebalance_buys_failed(run_id, buy_failed)
                 open_slots = max(open_slots - len(bought), 0)
@@ -1524,9 +1622,14 @@ def main():
                     result["top_ups"], topped_up, topup_failed, "extra_qty", execute_top_ups)
                 topup_log += retry_log
                 log("\n".join(topup_log))
+                executed["top_ups"] = {"ok": topped_up, "failed": topup_failed,
+                                       "ids": _order_ids_from_log(topup_log)}
                 state_db.mark_rebalance_top_ups_executed(run_id, topped_up)
                 state_db.mark_rebalance_top_ups_failed(run_id, topup_failed)
             state_db.set_rebalance_open_slots(run_id, open_slots)
+            order_ids = [oid for e in executed.values() for oid in e["ids"].values()]
+            jr["notify_message"] = rebalance_notification(
+                result, executed, _fetch_order_fills(order_ids))
             # Sweep whatever's left over back into the cash-sweep
             # instrument once everything above has settled -- no-ops when
             # cash_sweep_enabled is off.
@@ -1537,9 +1640,11 @@ def main():
         else:
             log("Nothing was placed or modified -- review and execute/apply manually "
                "in the dashboard's Live Rebalance page or the Trade tab.")
+            jr["notify_message"] = rebalance_notification(result)
         with open(LOG_PATH, "a") as f:
             f.write("\n".join(log_lines) + "\n")
-        jr["summary"] = (f"{len(result['buys'])} buys, {len(result['sells'])} sells, "
+        jr["summary"] = (f"{len(result['buys'])} buys, {len(result['top_ups'])} top-ups, "
+                        f"{len(result['sells'])} sells, "
                         f"{len(result['stop_updates'])} stop updates")
 
     # propose_rebalance() already ran the full screener pipeline and cached

@@ -3540,7 +3540,8 @@ def page_live_rebalance():
         start_background_job(
             "rebalance_run", lr.propose_rebalance, lr.cash_available_for_swing(available_cash),
             fundamentals=fundamentals, job_type="rebalance_scan",
-            summarize_fn=lambda r: (f"{len(r['buys'])} buys, {len(r['sells'])} sells, "
+            summarize_fn=lambda r: (f"{len(r['buys'])} buys, {len(r['top_ups'])} top-ups, "
+                                    f"{len(r['sells'])} sells, "
                                     f"{len(r['stop_updates'])} stop updates"))
         st.rerun()
 
