@@ -7928,9 +7928,6 @@ def page_intraday_tradebook():
     f1, f2, f3 = st.columns(3)
     with f1:
         mode_filter = st.selectbox("Mode", ["paper", "live"], key="intraday_tb_mode")
-    with f2:
-        since = st.date_input("Since", value=dt.date.today() - dt.timedelta(days=30),
-                              key="intraday_tb_since")
     with f3:
         include_archived = st.checkbox("Include archived (pre-reset) trades", value=False,
                                        key="intraday_tb_include_archived",
@@ -7939,6 +7936,15 @@ def page_intraday_tradebook():
                                             "current season's numbers by default.")
 
     positions = idb.get_positions(mode=mode_filter, include_archived=include_archived)
+    # Default "Since" = the first trade in view (the current season's
+    # start, or the very first trade with archived included), so Net P&L
+    # opens on the same span as Final capital/Return below. Keyed per
+    # mode/archived choice so switching either re-applies its own default.
+    season_start = (pd.to_datetime(positions["date"]).min().date() if not positions.empty
+                    else dt.date.today() - dt.timedelta(days=30))
+    with f2:
+        since = st.date_input("Since", value=season_start,
+                              key=f"intraday_tb_since_{mode_filter}_{int(include_archived)}")
     if not positions.empty:
         positions = positions[positions["date"] >= since.isoformat()]
     if positions.empty:
