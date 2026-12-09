@@ -460,6 +460,14 @@ class CandidateTracker:
         # Pending background re-check of the active signal's own candle
         # (see SIGNAL_RECHECK_OFFSETS_S / _service_signal_rechecks()).
         self.recheck: dict | None = None
+        # Entry-candle 1-minute-close rule (check_intracandle_exit()):
+        # the minute currently being watched inside the entry candle and
+        # the last LTP seen in it -- that LTP becomes the minute's close
+        # once the next minute starts. In memory only: after a restart
+        # mid-candle, check_entry_candle_close() still catches a 5-min
+        # close beyond the stop.
+        self.ec_minute: pd.Timestamp | None = None
+        self.ec_last: float | None = None
 
 
 def process_candle(tracker: CandidateTracker, ts: pd.Timestamp, row: pd.Series) -> dict | None:
@@ -774,6 +782,10 @@ def check_tick_entry(tracker: CandidateTracker, ltp: float, now: dt.datetime,
     result = _open_position_from_trigger(tracker, event, capital_alloc, risk_budget, mode)
     if result["type"] == "position_opened":
         day_state["slots_remaining"] -= 1
+        # Start watching the entry minute from the fill, so it has a close
+        # even if no further tick arrives before the minute ends.
+        tracker.ec_minute = pd.Timestamp(now).floor("min")
+        tracker.ec_last = float(result["entry_price"])
     return result
 
 
@@ -825,39 +837,57 @@ def check_intracandle_exit(tracker: CandidateTracker, ltp: float, now: dt.dateti
     no tick data either way, so a target touch there is deferred to the
     next candle onward exactly as before).
 
-    STOP checking, however, is NOT suppressed on the entry candle (a
-    refinement on top of §5i.3, requested explicitly). Since 2026-12-07
-    the backtest models it too: intraday_backtest resolves from 1-minute
-    candles whether the stop was crossed after entry inside the entry
-    candle and simulate_exit_v54(entry_candle_stop=...) exits at the stop
-    price, as here (measured over 2024-12..2026-12 before porting: 41 of
-    564 trades affected, -1.9R to -9.3R net vs the close-only rule). The
-    original spec's entry-candle rule exited the FULL position at that
-    candle's CLOSE if it ended up beyond the stop, which can overshoot
-    the sized risk badly (spec's own measured bound: mean 1.30R, max
-    2.40R) since the close can be far past the stop level itself. Now a
-    stop genuinely CROSSED intrabar -- even within the entry candle --
-    exits immediately at the stop price, same as any other candle,
-    instead of riding the rest of that candle blind. check_entry_candle_
-    close() is kept as a fallback for the rare case ticks miss the
-    crossing entirely (a feed outage, say) -- it will now rarely fire
-    rather than being the primary catch for this scenario."""
+    STOP on the entry candle -- the 1-MINUTE-CLOSE rule (adopted
+    2026-12-09, replacing the at-the-stop intrabar exit of d547e35): a
+    tick through the stop inside the entry candle does NOT exit. Instead
+    the last LTP seen in each minute, from the fill on, stands in for
+    that minute's close; when a minute ends with its close beyond the
+    stop, the FULL position exits right then, at the current price (a
+    market order in live mode). From the next 5-min candle on, the
+    normal tick stop applies. The backtest models the same rule from
+    1-minute candles (intraday_backtest._entry_candle_minute_exit()).
+    Measured 2021-12..2026-12 against the at-the-stop rule: CAGR 36.9%
+    vs 33.0% (+48.5R -- entry-candle wicks had been stopping out 7 big
+    winners, e.g. BSOFT 2022-12-01 +17.1R), worst trade -2.75R vs -1.22R
+    (a minute can close well past the stop). The check runs before the
+    stop check below, so the entry candle's last minute is judged on its
+    close before the next candle's tick stop could fire at the stop
+    price. check_entry_candle_close() stays as the fallback for a 5-min
+    close beyond the stop that ticks missed (feed outage, restart)."""
     if tracker.position_id is None:
         return None
     pos = idb.get_position(tracker.position_id)
     if pos is None or pos["status"] != "open":
         return None
-    in_entry_candle = _floor5(now) == _floor5(pd.Timestamp(pos["entry_time"]))
+    entry_label = _floor5(pd.Timestamp(pos["entry_time"]))
+    in_entry_candle = _floor5(now) == entry_label
 
     direction = pos["direction"]
     already_took_target = pos["qty_remaining"] < pos["qty"]
+    if not already_took_target and (in_entry_candle or tracker.ec_minute is not None):
+        minute = pd.Timestamp(now).floor("min")
+        if tracker.ec_minute is not None and minute > tracker.ec_minute:
+            closed_px = tracker.ec_last
+            tracker.ec_minute = None
+            beyond = (closed_px <= pos["stop_price"]) if direction == strat.LONG \
+                else (closed_px >= pos["stop_price"])
+            if beyond:
+                print(f"{now:%H:%M:%S} {pos['symbol']}: entry-candle 1-min close {closed_px:.2f} "
+                      f"beyond stop {pos['stop_price']:.2f} -- exiting at {ltp:.2f}")
+                return _close_leg(tracker, pos, "stop", pos["qty_remaining"], ltp, now, mode)
+        if in_entry_candle:
+            if tracker.ec_minute is None or minute >= tracker.ec_minute:
+                tracker.ec_minute, tracker.ec_last = minute, float(ltp)
+            return None  # no tick stop and no target inside the entry candle
+        tracker.ec_minute = None
+
     active_stop = pos["entry_price"] if already_took_target else pos["stop_price"]
     hit_stop = ltp <= active_stop if direction == strat.LONG else ltp >= active_stop
     if hit_stop:
         leg_type = "breakeven" if already_took_target else "stop"
         return _close_leg(tracker, pos, leg_type, pos["qty_remaining"], active_stop, now, mode)
     if in_entry_candle:
-        return None  # stop not hit -- target stays deferred until the next candle (§5i.3, unchanged)
+        return None  # target stays deferred until the next candle (§5i.3, unchanged)
     if already_took_target:
         return None  # runner survives this tick; nothing else to check until squareoff
 

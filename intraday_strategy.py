@@ -1553,7 +1553,7 @@ def simulate_exit_v54(day: pd.DataFrame, entry_time: pd.Timestamp, entry: float,
                       stop: float, direction: str, ema10_series: pd.Series,
                       reward_risk: float = REWARD_RISK,
                       squareoff_time: str = SQUAREOFF_TIME,
-                      entry_candle_stop: bool | None = None) -> list[dict]:
+                      entry_candle_exit: float | None = None) -> list[dict]:
     """Batch/backtest equivalent of the LIVE engine's actual adopted exit
     management -- intraday_engine.py's check_entry_candle_close() +
     check_intracandle_exit() + step_position_boundary() + force_squareoff()
@@ -1564,17 +1564,19 @@ def simulate_exit_v54(day: pd.DataFrame, entry_time: pd.Timestamp, entry: float,
     what intraday_backtest.py uses, since it's the only pure-logic version
     of the CURRENT live rule set:
 
-      1. Entry candle. `entry_candle_stop` says whether a price AFTER the
-         entry, still inside the entry candle, crossed the stop (the
-         caller resolves this from 1-minute candles):
-           - True/False: LIVE's rule (intraday_engine.check_intracandle_
-             exit(), commit d547e35) -- stop crossed intrabar => the FULL
-             position exits at the STOP price on the entry candle itself;
-             a candle that merely closes beyond the stop always implies
-             that crossing, so it exits at the stop too, never the close.
-           - None (no intrabar data): the original §5i.3 rule -- only the
-             entry candle's own CLOSE is checked; if beyond the stop, exit
-             the FULL position at that close.
+      1. Entry candle -- LIVE's 1-minute-close rule (intraday_engine.
+         check_intracandle_exit(), adopted 2026-12-09): inside the entry
+         candle a mere wick through the stop does NOT exit; the FULL
+         position exits only when a 1-minute candle, from the entry
+         minute on, CLOSES beyond the stop, at that minute's close. The
+         caller resolves this from 1-minute candles and passes that
+         close as `entry_candle_exit`. None (no minute closed beyond the
+         stop, or no minute data): the entry candle's own CLOSE is
+         checked -- if beyond the stop, exit the FULL position at that
+         close (§5i.3; with minute data this can't happen, since the
+         last minute's close IS the candle's close). Measured 2021-12..
+         2026-12: CAGR 36.9% vs 33.0% for an at-the-stop intrabar exit
+         (+48.5R, 7 big winners kept), worst trade -2.75R vs -1.22R.
       2. Stop/breakeven (§5b): the original stop protects the full
          position until the first half books (fixed target or EMA10
          trail); from the candle AFTER that booking, the stop protecting
@@ -1615,11 +1617,10 @@ def simulate_exit_v54(day: pd.DataFrame, entry_time: pd.Timestamp, entry: float,
     if entry_time in day.index:
         ec = day.loc[entry_time]
         breached = (float(ec["close"]) <= stop) if direction == LONG else (float(ec["close"]) >= stop)
-        if entry_candle_stop is not None:
-            if entry_candle_stop or breached:
-                return [{"exit_time": entry_time, "exit_price": stop,
-                        "reason": "stop", "qty_frac": 1.0}]
-        elif breached:
+        if entry_candle_exit is not None:
+            return [{"exit_time": entry_time, "exit_price": float(entry_candle_exit),
+                    "reason": "stop", "qty_frac": 1.0}]
+        if breached:
             return [{"exit_time": entry_time, "exit_price": float(ec["close"]),
                     "reason": "entry_candle_close", "qty_frac": 1.0}]
 
