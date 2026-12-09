@@ -8029,7 +8029,7 @@ def _intraday_return_charts(legs_season: pd.DataFrame, legs_window: pd.DataFrame
                            x=0, xanchor="left"),
                 yaxis=dict(tickprefix="₹", tickformat=",.0f", range=rng),
                 yaxis2=dict(overlaying="y", side="right", showgrid=False, zeroline=False,
-                            ticksuffix="%", tickformat="+.1f",
+                            ticksuffix="%", tickformat=".2f",
                             range=[(v / cap_from - 1) * 100 for v in rng]))
         else:
             fig.add_trace(go.Scatter(
@@ -8075,7 +8075,8 @@ def _intraday_return_charts(legs_season: pd.DataFrame, legs_window: pd.DataFrame
             height=320, margin=dict(l=10, r=10, t=50, b=10), showlegend=False,
             bargap=0.35,
             yaxis=dict(ticksuffix="%" if as_pct else "",
-                       tickprefix="" if as_pct else "₹", separatethousands=True,
+                       tickprefix="" if as_pct else "₹",
+                       tickformat=".2f" if as_pct else ",.0f",
                        zeroline=True, zerolinecolor="#9ca3af"))
         st.plotly_chart(bfig, width="stretch", key="itb_monthly_chart")
 
