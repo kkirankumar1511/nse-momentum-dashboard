@@ -7914,6 +7914,84 @@ def page_intraday_logs():
 # Page: Intraday Tradebook
 # ---------------------------------------------------------------------------
 
+def _intraday_return_charts(legs_season: pd.DataFrame, legs_window: pd.DataFrame,
+                            since: dt.date, cap_from: float | None) -> None:
+    """Return over the Tradebook's From-To window: a cumulative-return line
+    (0% on "From", measured on the capital the window started with, so it
+    compounds correctly) and a per-month return bar chart (each month on
+    its own starting capital). cap_from None (archived trades in view --
+    an earlier capital base) plots rupee P&L instead of %. Two charts, one
+    axis each -- never % and ₹ on twin axes."""
+    daily = (legs_window.groupby("date")["net_pnl"].sum().sort_index())
+    daily.index = pd.to_datetime(daily.index)
+    cum = daily.cumsum()
+    start = pd.Timestamp(since)
+    if start >= cum.index[0]:
+        start = cum.index[0] - pd.Timedelta(days=1)
+    cum = pd.concat([pd.Series([0.0], index=[start]), cum])
+    as_pct = cap_from is not None and cap_from > 0
+    y = cum / cap_from * 100 if as_pct else cum
+    up = float(y.iloc[-1]) >= 0
+    line_color = "#16a34a" if up else "#dc2626"
+
+    c1, c2 = st.columns([3, 2])
+    with c1:
+      with st.container(border=True, key="ov-card-itb-return"):
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(
+            x=y.index, y=y, mode="lines+markers", name="Return",
+            line=dict(color=line_color, width=2), marker=dict(size=6),
+            fill="tozeroy",
+            fillcolor="rgba(22,163,74,0.10)" if up else "rgba(220,38,38,0.10)",
+            customdata=cum.values,
+            hovertemplate=("%{x|%d %b %Y}<br>%{y:+.2f}%<br>₹%{customdata:+,.0f}<extra></extra>"
+                           if as_pct else "%{x|%d %b %Y}<br>₹%{y:+,.0f}<extra></extra>")))
+        fig.add_hline(y=0, line=dict(color="#9ca3af", width=1))
+        fig.update_layout(
+            title=dict(text="Cumulative return" + (" (%)" if as_pct else " (₹ net P&L)"),
+                       x=0, xanchor="left"),
+            height=320, margin=dict(l=10, r=10, t=50, b=10), hovermode="x unified",
+            showlegend=False,
+            yaxis=dict(ticksuffix="%" if as_pct else "",
+                       tickprefix="" if as_pct else "₹", separatethousands=True))
+        st.plotly_chart(fig, width="stretch", key="itb_return_chart")
+
+    with c2:
+      with st.container(border=True, key="ov-card-itb-monthly"):
+        months = daily.groupby(daily.index.to_period("M")).sum()
+        if as_pct:
+            # Each month on the capital it started with: the window's
+            # starting capital plus what was realized between "From" and
+            # that month's first day (or "From" itself, mid-month).
+            season_dates = pd.to_datetime(legs_season["date"])
+
+            def _realized_before(day: pd.Timestamp) -> float:
+                return float(legs_season.loc[season_dates < day, "net_pnl"].sum())
+
+            base0 = cap_from - _realized_before(pd.Timestamp(since))
+            mvals = pd.Series(
+                [pnl / (base0 + _realized_before(max(m.start_time, pd.Timestamp(since)))) * 100
+                 for m, pnl in months.items()], index=months.index)
+        else:
+            mvals = months
+        bfig = go.Figure()
+        bfig.add_trace(go.Bar(
+            x=[m.strftime("%b %Y") for m in mvals.index], y=mvals,
+            marker_color=["#16a34a" if v >= 0 else "#dc2626" for v in mvals],
+            customdata=months.values,
+            hovertemplate=("%{x}<br>%{y:+.2f}%<br>₹%{customdata:+,.0f}<extra></extra>"
+                           if as_pct else "%{x}<br>₹%{y:+,.0f}<extra></extra>")))
+        bfig.update_layout(
+            title=dict(text="Monthly return" + (" (%)" if as_pct else " (₹)"),
+                       x=0, xanchor="left"),
+            height=320, margin=dict(l=10, r=10, t=50, b=10), showlegend=False,
+            bargap=0.35,
+            yaxis=dict(ticksuffix="%" if as_pct else "",
+                       tickprefix="" if as_pct else "₹", separatethousands=True,
+                       zeroline=True, zerolinecolor="#9ca3af"))
+        st.plotly_chart(bfig, width="stretch", key="itb_monthly_chart")
+
+
 def page_intraday_tradebook():
     _tip = html_lib.escape(
         "Every intraday position this strategy has opened, split into its "
@@ -7968,6 +8046,7 @@ def page_intraday_tradebook():
     # view -- those belong to an earlier capital base.
     _cap_row = idb.get_capital(mode_filter)
     window_ret = None
+    _cap_from = None
     if _cap_row and not include_archived and not legs_season.empty:
         _cap_from = float(_cap_row["starting_capital"]) + float(
             legs_season.loc[legs_season["date"] < since.isoformat(), "net_pnl"].sum())
@@ -8013,6 +8092,8 @@ def page_intraday_tradebook():
                            "ov-pos" if (cagr_pct or 0) >= 0 else "ov-neg"),
         ]
     st.markdown(f'<div class="ov-grid-metrics">{"".join(metrics)}</div>', unsafe_allow_html=True)
+    if not legs_all.empty:
+        _intraday_return_charts(legs_season, legs_all, since, _cap_from)
     st.divider()
 
     display = legs_all.merge(
