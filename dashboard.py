@@ -7973,13 +7973,16 @@ def page_intraday_logs():
 
 def _intraday_return_charts(legs_season: pd.DataFrame, legs_window: pd.DataFrame,
                             since: dt.date, cap_from: float | None) -> None:
-    """Over the Tradebook's From-To window: capital at each day's close, a
-    cumulative-return line
-    (0% on "From", measured on the capital the window started with, so it
-    compounds correctly) and a per-month return bar chart (each month on
-    its own starting capital). cap_from None (archived trades in view --
-    an earlier capital base) plots rupee P&L instead of %. Two charts, one
-    axis each -- never % and ₹ on twin axes."""
+    """Over the Tradebook's From-To window: ONE capital/return chart and a
+    per-month return bar chart (each month on its own starting capital).
+
+    Capital and cumulative return are the same line -- return % is just
+    capital / (capital on "From") - 1 -- so they share one chart: capital
+    on the left axis, and the right axis is the SAME scale relabelled in
+    % (its range is the left range mapped through that formula, so every
+    point reads identically on both; not an independent second measure).
+    cap_from None (archived trades in view -- an earlier capital base):
+    no capital or %, the line is cumulative rupee P&L instead."""
     daily = (legs_window.groupby("date")["net_pnl"].sum().sort_index())
     daily.index = pd.to_datetime(daily.index)
     cum = daily.cumsum()
@@ -7988,61 +7991,57 @@ def _intraday_return_charts(legs_season: pd.DataFrame, legs_window: pd.DataFrame
         start = cum.index[0] - pd.Timedelta(days=1)
     cum = pd.concat([pd.Series([0.0], index=[start]), cum])
     as_pct = cap_from is not None and cap_from > 0
-    y = cum / cap_from * 100 if as_pct else cum
-    up = float(y.iloc[-1]) >= 0
+    up = float(cum.iloc[-1]) >= 0
     line_color = "#16a34a" if up else "#dc2626"
-
-    if as_pct:
-        # Capital at each day's close = the window's starting capital plus
-        # the window's realized P&L so far -- ends on Final capital when
-        # "To" is today. The season's starting capital is the dashed
-        # reference. Y-range padded off the data, not forced to 0, so a
-        # ~2% move on Rs.10L isn't squashed into a flat line.
-        capital = cap_from + cum
-        season_start_cap = cap_from - float(legs_season.loc[
-            pd.to_datetime(legs_season["date"]) < pd.Timestamp(since), "net_pnl"].sum())
-        with st.container(border=True, key="ov-card-itb-capital"):
-            cfig = go.Figure()
-            cfig.add_trace(go.Scatter(
-                x=capital.index, y=capital, mode="lines+markers", name="Capital",
-                line=dict(color="#378add", width=2), marker=dict(size=6),
-                hovertemplate="%{x|%d %b %Y}<br>₹%{y:,.0f}<extra></extra>"))
-            # Named in the title rather than an on-plot label, which
-            # collides with the line wherever it crosses the reference.
-            cfig.add_hline(y=season_start_cap, line=dict(color="#9ca3af", width=1, dash="dash"))
-            lo = min(float(capital.min()), season_start_cap)
-            hi = max(float(capital.max()), season_start_cap)
-            pad = (hi - lo) * 0.15 or hi * 0.01
-            cfig.update_layout(
-                title=dict(text=f"Capital — ₹{float(capital.iloc[-1]):,.0f} on "
-                                f"{capital.index[-1]:%d %b %Y}"
-                                f"<br><sup>dashed line: season start ₹{season_start_cap:,.0f}</sup>",
-                           x=0, xanchor="left"),
-                height=330, margin=dict(l=10, r=10, t=60, b=10), hovermode="x unified",
-                showlegend=False,
-                yaxis=dict(tickprefix="₹", tickformat=",.0f", range=[lo - pad, hi + pad]))
-            st.plotly_chart(cfig, width="stretch", key="itb_capital_chart")
 
     c1, c2 = st.columns([3, 2])
     with c1:
       with st.container(border=True, key="ov-card-itb-return"):
         fig = go.Figure()
-        fig.add_trace(go.Scatter(
-            x=y.index, y=y, mode="lines+markers", name="Return",
-            line=dict(color=line_color, width=2), marker=dict(size=6),
-            fill="tozeroy",
-            fillcolor="rgba(22,163,74,0.10)" if up else "rgba(220,38,38,0.10)",
-            customdata=cum.values,
-            hovertemplate=("%{x|%d %b %Y}<br>%{y:+.2f}%<br>₹%{customdata:+,.0f}<extra></extra>"
-                           if as_pct else "%{x|%d %b %Y}<br>₹%{y:+,.0f}<extra></extra>")))
-        fig.add_hline(y=0, line=dict(color="#9ca3af", width=1))
-        fig.update_layout(
-            title=dict(text="Cumulative return" + (" (%)" if as_pct else " (₹ net P&L)"),
-                       x=0, xanchor="left"),
-            height=320, margin=dict(l=10, r=10, t=50, b=10), hovermode="x unified",
-            showlegend=False,
-            yaxis=dict(ticksuffix="%" if as_pct else "",
-                       tickprefix="" if as_pct else "₹", separatethousands=True))
+        if as_pct:
+            capital = cap_from + cum
+            pct = cum / cap_from * 100
+            fig.add_trace(go.Scatter(
+                x=capital.index, y=capital, mode="lines+markers", name="Capital",
+                line=dict(color=line_color, width=2), marker=dict(size=6),
+                customdata=list(zip(pct.values, cum.values)),
+                hovertemplate=("%{x|%d %b %Y}<br>₹%{y:,.0f}<br>%{customdata[0]:+.2f}% "
+                               "(₹%{customdata[1]:+,.0f})<extra></extra>")))
+            # Same values on the % axis, drawn invisibly: plotly only shows
+            # an axis that carries a trace. Its range is pinned below.
+            fig.add_trace(go.Scatter(x=pct.index, y=pct, yaxis="y2", mode="lines",
+                                     line=dict(width=0), opacity=0, hoverinfo="skip",
+                                     showlegend=False))
+            # The window's starting capital = 0% on the right axis. Named
+            # in the subtitle -- an on-plot label collides with the line.
+            fig.add_hline(y=cap_from, line=dict(color="#9ca3af", width=1, dash="dash"))
+            # Y-range padded off the data, not forced to Rs.0, so a ~2% move
+            # on Rs.10L isn't squashed flat.
+            lo = min(float(capital.min()), cap_from)
+            hi = max(float(capital.max()), cap_from)
+            pad = (hi - lo) * 0.15 or hi * 0.01
+            rng = [lo - pad, hi + pad]
+            fig.update_layout(
+                title=dict(text=f"Capital & return — ₹{float(capital.iloc[-1]):,.0f} "
+                                f"({float(pct.iloc[-1]):+.2f}%) on {capital.index[-1]:%d %b %Y}"
+                                f"<br><sup>dashed line: ₹{cap_from:,.0f} on "
+                                f"{pd.Timestamp(since):%d %b %Y} = 0%</sup>",
+                           x=0, xanchor="left"),
+                yaxis=dict(tickprefix="₹", tickformat=",.0f", range=rng),
+                yaxis2=dict(overlaying="y", side="right", showgrid=False, zeroline=False,
+                            ticksuffix="%", tickformat="+.1f",
+                            range=[(v / cap_from - 1) * 100 for v in rng]))
+        else:
+            fig.add_trace(go.Scatter(
+                x=cum.index, y=cum, mode="lines+markers", name="Net P&L",
+                line=dict(color=line_color, width=2), marker=dict(size=6),
+                hovertemplate="%{x|%d %b %Y}<br>₹%{y:+,.0f}<extra></extra>"))
+            fig.add_hline(y=0, line=dict(color="#9ca3af", width=1))
+            fig.update_layout(
+                title=dict(text="Cumulative net P&L (₹)", x=0, xanchor="left"),
+                yaxis=dict(tickprefix="₹", separatethousands=True))
+        fig.update_layout(height=340, margin=dict(l=10, r=10, t=60, b=10),
+                          hovermode="x unified", showlegend=False)
         st.plotly_chart(fig, width="stretch", key="itb_return_chart")
 
     with c2:
