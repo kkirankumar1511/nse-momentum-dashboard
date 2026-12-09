@@ -1087,10 +1087,32 @@ def _ov_page_slice(df: pd.DataFrame, key: str, page_size: int = 10) -> pd.DataFr
     return df.iloc[start:start + page_size]
 
 
-def _ov_pagination_controls(df: pd.DataFrame, key: str, page_size: int = 10) -> None:
+def _ov_csv_download(df: pd.DataFrame | None, key: str,
+                     columns: list[str] | None = None,
+                     label: str = "⬇ Download CSV") -> None:
+    """CSV download of a table's FULL underlying rows (every page, every
+    filter-surviving row -- not just the visible slice). Tables here are
+    raw HTML (_ov_table_html), so they get no native st.dataframe download.
+    `columns` limits the export to what the table shows; omitted, every
+    column goes out. on_click="ignore": no rerun on click, so a live,
+    auto-refreshing section isn't disturbed. File: <key>_<YYYYMMDD>.csv."""
+    if df is None or df.empty:
+        return
+    out = df[[c for c in columns if c in df.columns]] if columns else df
+    st.download_button(label, out.to_csv(index=False).encode("utf-8"),
+                       file_name=f"{key}_{dt.date.today():%Y%m%d}.csv",
+                       mime="text/csv", key=f"_ov_csv_{key}", on_click="ignore")
+
+
+def _ov_pagination_controls(df: pd.DataFrame, key: str, page_size: int = 10,
+                            download: bool = True) -> None:
     """Prev/Next control strip for the table already sliced by
     _ov_page_slice() with this SAME (df, key, page_size) -- render this
-    right after the table so it appears below it."""
+    right after the table so it appears below it. Also renders the
+    table's CSV download (all of `df`, every page) unless download=False
+    (a caller that already offers its own)."""
+    if download:
+        _ov_csv_download(df, key)
     n = len(df)
     n_pages = max(1, math.ceil(n / page_size))
     if n_pages <= 1:
@@ -1822,6 +1844,8 @@ def page_cockpit():
                         badges={"rank_fmt": _rank_badge_cls},
                         arrow_cols={"rank_fmt": ("rank", "entry_rank", False)}),
                     unsafe_allow_html=True)
+                _ov_csv_download(pos_desc, "cockpit_positions",
+                                 columns=["symbol", "value", "rank", "entry_rank", "pnl"])
 
                 # Real, data-driven equivalent of the mockup's "likely
                 # exit" alert -- flags currently-held symbols the LAST
@@ -2050,11 +2074,13 @@ def page_cockpit():
                     st.markdown('<p class="ov-card-title">Available</p>', unsafe_allow_html=True)
                     st.markdown(_ov_table_html(_breakdown_table(m["available"])),
                                unsafe_allow_html=True)
+                    _ov_csv_download(_breakdown_table(m["available"]), "funds_available")
             with fc2:
                 with st.container(border=True, key="ov-card-funds-utilised"):
                     st.markdown('<p class="ov-card-title">Utilised</p>', unsafe_allow_html=True)
                     st.markdown(_ov_table_html(_breakdown_table(m["utilised"])),
                                unsafe_allow_html=True)
+                    _ov_csv_download(_breakdown_table(m["utilised"]), "funds_utilised")
         except Exception as e:
             st.warning(f"Could not fetch funds breakdown: {e}")
 
@@ -3747,6 +3773,7 @@ def page_live_rebalance():
                     badges={"status": {"proposed": "ov-badge-amber", "executed": "ov-badge-green",
                                        "error": "ov-badge-red", "expired": "ov-badge-gray"}}),
                 unsafe_allow_html=True)
+            _ov_csv_download(_sells_display, "rebalance_sells", columns=_sells_cols)
             _sells_actionable = _actionable(result["sells"])
             if not _sells_actionable.empty:
                 _sells_status = _sells_actionable.set_index("symbol")["status"]
@@ -3831,6 +3858,7 @@ def page_live_rebalance():
                     badges={"status": {"proposed": "ov-badge-amber", "executed": "ov-badge-green",
                                        "error": "ov-badge-red", "expired": "ov-badge-gray"}}),
                 unsafe_allow_html=True)
+            _ov_csv_download(_buys_display, "rebalance_buys", columns=_buys_cols)
             st.markdown(
                 f'<div class="ov-row"><span class="ov-card-meta">Total amount</span>'
                 f'<span class="ov-sym">₹{_buys_display["amount"].sum():,.0f}</span></div>',
@@ -3915,6 +3943,7 @@ def page_live_rebalance():
                         badges={"status": {"proposed": "ov-badge-amber", "executed": "ov-badge-green",
                                            "error": "ov-badge-red", "expired": "ov-badge-gray"}}),
                     unsafe_allow_html=True)
+                _ov_csv_download(_topups_display, "rebalance_topups", columns=_topups_cols)
                 st.markdown(
                     f'<div class="ov-row"><span class="ov-card-meta">Total amount</span>'
                     f'<span class="ov-sym">₹{_topups_display["amount"].sum():,.0f}</span></div>',
@@ -3992,6 +4021,7 @@ def page_live_rebalance():
                                "status": {"proposed": "ov-badge-amber", "executed": "ov-badge-green",
                                           "error": "ov-badge-red", "expired": "ov-badge-gray"}}),
                     unsafe_allow_html=True)
+                _ov_csv_download(_stops_display, "rebalance_stop_updates", columns=_stops_cols)
                 _stops_actionable = _actionable(stop_updates)
                 if not _stops_actionable.empty:
                     _stops_status = _stops_actionable.set_index("symbol")["status"]
@@ -4229,6 +4259,10 @@ def page_positions_trade():
                         arrow_cols={"current_capital":
                                    ("current_capital", "invested_capital", True)}),
                     unsafe_allow_html=True)
+                _ov_csv_download(live_hold, "live_holdings",
+                                 columns=["tradingsymbol", "quantity", "average_price",
+                                          "last_price", "invested_capital", "current_capital",
+                                          "pnl", "pnl_pct"])
                 _hold_pnl = float(live_hold["pnl"].sum())
                 _hold_pnl_cls = "ov-pos" if _hold_pnl >= 0 else "ov-neg"
                 st.markdown(
@@ -4328,6 +4362,7 @@ def page_positions_trade():
                             "transaction_type": lambda v: "ov-badge-green" if v == "BUY" else "ov-badge-red",
                             "status": _ov_order_status_cls}),
                     unsafe_allow_html=True)
+                _ov_csv_download(display, "orders_today")
                 total_pnl = live_pos[live_pos["quantity"] != 0]["pnl"].sum() \
                     if not live_pos.empty else 0.0
                 _pnl_cls = "ov-pos" if total_pnl >= 0 else "ov-neg"
@@ -4428,6 +4463,7 @@ def page_positions_trade():
                         num_fmt={"trigger_price": "₹{:.2f}"},
                         badges={"gtt_active": {"active": "ov-badge-green", "none": "ov-badge-red"}}),
                     unsafe_allow_html=True)
+                _ov_csv_download(gtt_table.sort_values("symbol"), "gtt_status")
 
             unprotected_syms = [s for s in all_syms if s not in gtt_symbols]
 
@@ -5672,6 +5708,7 @@ def page_backtest():
         _metrics_df = pd.DataFrame({"Value": res["metrics"]})
         _metrics_df.insert(0, "Metric", _metrics_df.index)
         st.markdown(_ov_table_html(_metrics_df), unsafe_allow_html=True)
+        _ov_csv_download(_metrics_df, "backtest_metrics")
 
     dd = (eq / eq.cummax() - 1) * 100
     with st.container(border=True, key="ov-card-bt-drawdown"):
@@ -5702,6 +5739,7 @@ def page_backtest():
                 yp_display, sym_cols=["Year"], pnl_cols=["Strategy %", "Alpha %"],
                 num_fmt={"NIFTY %": "{:+.2f}", "Win rate %": "{:.1f}"}),
             unsafe_allow_html=True)
+        _ov_csv_download(yp_display, "backtest_yearly")
     with yc2:
       with st.container(border=True, key="ov-card-bt-yearly-bar"):
         bar_fig = go.Figure()
@@ -5733,6 +5771,8 @@ def page_backtest():
                     num_fmt={"entry_price": "₹{:.2f}", "current_price": "₹{:.2f}",
                             "stop": "₹{:.2f}", "qty": "{:.0f}"}),
                 unsafe_allow_html=True)
+            _ov_csv_download(op.sort_values("unrealized_pnl", ascending=False),
+                             "backtest_open_positions")
 
     _daily_pos = res.get("daily_positions")
     if _daily_pos is not None and not _daily_pos.empty:
@@ -5760,6 +5800,8 @@ def page_backtest():
                         num_fmt={"entry_price": "₹{:.2f}", "current_price": "₹{:.2f}",
                                 "stop": "₹{:.2f}", "qty": "{:.0f}"}),
                     unsafe_allow_html=True)
+                _ov_csv_download(dpd.sort_values("unrealized_pnl", ascending=False),
+                                 "backtest_positions_on_date")
     elif "daily_positions" not in res:
         st.caption("📁 Position-on-a-date lookup isn't available for this cached "
                   "run (older format) — re-run the backtest to use it.")
@@ -5806,7 +5848,7 @@ def page_backtest():
                     badges={"reason": lambda v: ("ov-badge-red" if v == "stop_hit"
                                                  else "ov-badge-gray")}),
                 unsafe_allow_html=True)
-            _ov_pagination_controls(filtered_sorted, key="bt_closed", page_size=20)
+            _ov_pagination_controls(filtered_sorted, key="bt_closed", page_size=20, download=False)
             st.download_button("Download trades CSV (filtered view)",
                               filtered.to_csv(index=False),
                               "backtest_trades.csv")
@@ -6222,7 +6264,7 @@ def page_intraday_backtest():
                     badges={"sector_gate_pass": {True: "ov-badge-green", False: "ov-badge-red"},
                            "rng_atr_gate_pass": {True: "ov-badge-green", False: "ov-badge-red"}}),
                 unsafe_allow_html=True)
-            _ov_pagination_controls(cand_sorted, key="ibt_candidates", page_size=25)
+            _ov_pagination_controls(cand_sorted, key="ibt_candidates", page_size=25, download=False)
             st.download_button("Download candidates CSV (filtered view)",
                               cand_filtered.to_csv(index=False),
                               "intraday_backtest_candidates.csv")
@@ -6286,7 +6328,7 @@ def page_intraday_backtest():
                         else "ov-badge-green" if v in ("target", "ema10_trail_exit")
                         else "ov-badge-gray")}),
                 unsafe_allow_html=True)
-            _ov_pagination_controls(filtered_sorted, key="ibt_trades", page_size=20)
+            _ov_pagination_controls(filtered_sorted, key="ibt_trades", page_size=20, download=False)
             st.download_button("Download trades CSV (filtered view)",
                               filtered.to_csv(index=False),
                               "intraday_backtest_trades.csv")
@@ -6560,6 +6602,7 @@ def page_fundamentals():
                      for k, v in sub_scores.items()])
                 st.markdown(_ov_table_html(sub_df, badges={"Bucket": _bucket_badge}),
                            unsafe_allow_html=True)
+                _ov_csv_download(sub_df, f"fundamentals_buckets_{sym_choice}")
 
     incomplete = shown[shown["missing_pillars"].apply(bool)]
     with st.expander(f"Rows with incomplete data ({len(incomplete)})"):
@@ -6579,6 +6622,7 @@ def page_fundamentals():
         inc_display["missing_pillars"] = inc_display["missing_pillars"].apply(
             lambda ps: ", ".join(ps) if isinstance(ps, (list, tuple)) else ps)
         st.markdown(_ov_table_html(inc_display, sym_cols=["symbol"]), unsafe_allow_html=True)
+        _ov_csv_download(inc_display, "fundamentals_incomplete")
 
 
 # ---------------------------------------------------------------------------
@@ -6783,6 +6827,7 @@ def page_rebalance_history():
                     "status": {"proposed": "ov-badge-amber", "executed": "ov-badge-green",
                               "error": "ov-badge-red", "expired": "ov-badge-gray"}}),
             unsafe_allow_html=True)
+        _ov_csv_download(hist, "rebalance_history")
 
     errors = hist[hist["status"] == "error"]
     if not errors.empty:
@@ -7494,6 +7539,10 @@ def page_intraday_dashboard():
                         "ov-badge-red" if v in ("Invalidated", "Sector gate failed", "Vol floor failed") else
                         "ov-badge-gray"),
                 }), unsafe_allow_html=True)
+            _ov_csv_download(_tdf, "intraday_candidates_today",
+                             columns=["cand_rank", "symbol", "entry_checkpoint", "cand_sector",
+                                      "ret_first15_pct", "gap_pct", "ltp", "chg_pct", "gate",
+                                      "rng_gate", "state", "detail"])
 
     _render_live_section()
 
@@ -7635,6 +7684,8 @@ def page_intraday_dashboard():
                             num_fmt={"exit_price": "₹{:,.2f}", "qty": "{:.0f}"},
                             badges={"leg_type": _INTRADAY_EVENT_BADGES}),
                         unsafe_allow_html=True)
+                    _ov_csv_download(_legs_today.sort_values("exit_time", ascending=False),
+                                     "intraday_legs_today")
                 if not _open_now.empty:
                     st.markdown('<p class="ov-card-meta">Open position(s), live</p>',
                                unsafe_allow_html=True)
@@ -7667,6 +7718,9 @@ def page_intraday_dashboard():
                             badges={"direction": {"LONG": "ov-badge-green", "SHORT": "ov-badge-red"}},
                             na_rep="—"),
                         unsafe_allow_html=True)
+                    _ov_csv_download(_open_df, "intraday_open_positions",
+                                     columns=["symbol", "direction", "entry_price", "ltp", "chg_pct",
+                                              "qty_remaining", "upnl"])
             st.page_link(page_intraday_tradebook_p, label="View full tradebook →", icon="📒")
 
     _render_chart_and_tradebook_section()
@@ -7706,6 +7760,8 @@ def page_intraday_dashboard():
             _ov_table_html(ev_df, columns=["time", "symbol", "event", "detail"],
                           sym_cols=["symbol"], badges={"event": _INTRADAY_EVENT_BADGES}),
             unsafe_allow_html=True)
+        _ov_csv_download(ev_df, "intraday_events_today",
+                         columns=["time", "symbol", "event", "detail"])
     else:
         st.caption("Nothing has happened yet today.")
 
@@ -7893,6 +7949,7 @@ def page_intraday_logs():
                                                   "signal_atr": "{:.2f}"},
                                           badges={"status": _INTRADAY_EVENT_BADGES}),
                             unsafe_allow_html=True)
+                        _ov_csv_download(sym_signals, f"intraday_signals_{sym}")
                 continue
 
             # status is 'watching' (no signal ever formed, still open as of
