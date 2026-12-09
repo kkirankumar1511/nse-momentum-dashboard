@@ -6874,7 +6874,7 @@ _EXIT_TYPE_BADGES = {
 
 
 # ---------------------------------------------------------------------------
-# Page: Intraday live runner ("DaysLowVolumnBreakout" strategy)
+# Page: Intraday Live Runner ("DaysLowVolumnBreakout" strategy)
 # ---------------------------------------------------------------------------
 
 _INTRADAY_EVENT_BADGES = {
@@ -7221,7 +7221,7 @@ def page_intraday_dashboard():
     _mode_badge = ('<span class="ov-badge ov-badge-red">🔴 LIVE</span>' if _mode == "live"
                   else '<span class="ov-badge ov-badge-blue">📝 PAPER</span>')
     st.markdown(
-        f'<div class="ov-header"><div><span class="ov-h1">⚡ Intraday live runner</span>'
+        f'<div class="ov-header"><div><span class="ov-h1">⚡ Intraday Live Runner</span>'
         f'<span class="ov-info-icon" title="{_tip}">ℹ️</span></div>'
         f'<div class="ov-chips">{_mode_badge}'
         f'<span class="ov-chip ov-chip-muted">{dt.date.today():%d %b %Y}</span></div></div>',
@@ -8073,7 +8073,15 @@ def _intraday_return_charts(legs_season: pd.DataFrame, legs_window: pd.DataFrame
             hovertext=[(f"{lbl}<br>{v:+.2f}%<br>₹{r:+,.0f}" if as_pct else f"{lbl}<br>₹{v:+,.0f}")
                        for lbl, v, r in zip([m.strftime("%b %Y") for m in mvals.index],
                                             mvals.values, months.values)],
-            hovertemplate="%{hovertext}<extra></extra>"))
+            hovertemplate="%{hovertext}<extra></extra>",
+            # Value printed at each bar's end, in a neutral text ink (not
+            # the bar's own green/red), so it reads without hovering.
+            text=[f"{v:+.2f}%" if as_pct else f"₹{v:+,.0f}" for v in mvals.values],
+            textposition="outside", cliponaxis=False,
+            textfont=dict(color="#6b7280", size=12)))
+        # Headroom above/below the tallest bars for those labels.
+        _lo, _hi = min(0.0, float(mvals.min())), max(0.0, float(mvals.max()))
+        _pad = (_hi - _lo) * 0.18 or 1.0
         bfig.update_layout(
             title=dict(text="Monthly return" + (" (%)" if as_pct else " (₹)"),
                        x=0, xanchor="left"),
@@ -8082,6 +8090,7 @@ def _intraday_return_charts(legs_season: pd.DataFrame, legs_window: pd.DataFrame
             yaxis=dict(ticksuffix="%" if as_pct else "",
                        tickprefix="" if as_pct else "₹",
                        tickformat=".2f" if as_pct else ",.0f",
+                       range=[_lo - (_pad if _lo < 0 else 0), _hi + (_pad if _hi > 0 else 0)],
                        zeroline=True, zerolinecolor="#9ca3af"))
         st.plotly_chart(bfig, width="stretch", key="itb_monthly_chart")
 
@@ -9191,7 +9200,7 @@ def page_guide():
                unsafe_allow_html=True)
     _pages_tour = [
         ("🏠", "Positional Dashboard", "Your portfolio at a glance — equity curve, today's snapshot, live holdings summary."),
-        ("⚡", "Intraday live runner", "The DaysLowVolumnBreakout intraday strategy — NIFTY breadth, today's candidates, live signal/position state."),
+        ("⚡", "Intraday Live Runner", "The DaysLowVolumnBreakout intraday strategy — NIFTY breadth, today's candidates, live signal/position state."),
         ("📡", "Live Rebalance", "Today's proposed sells/buys/top-ups/stop-updates — review and execute, or watch auto-execute run."),
         ("💼", "Positions & Trade", "Your real, live broker holdings and intraday positions, plus manual order entry."),
         ("🔍", "Screener", "The full ranked universe — every gate, every score, browsable and chartable on demand."),
@@ -9233,7 +9242,7 @@ page_rebalance_history_p = st.Page(page_rebalance_history, title="Rebalance Hist
 page_ledger_p = st.Page(page_ledger, title="Ledger", icon="💰")
 page_admin_p = st.Page(page_admin, title="Admin", icon="⚙️")
 page_guide_p = st.Page(page_guide, title="Guide", icon="📘")
-page_intraday_dashboard_p = st.Page(page_intraday_dashboard, title="Intraday live runner", icon="⚡", default=True)
+page_intraday_dashboard_p = st.Page(page_intraday_dashboard, title="Intraday Live Runner", icon="⚡", default=True)
 page_intraday_tradebook_p = st.Page(page_intraday_tradebook, title="Intraday Tradebook", icon="📒")
 page_intraday_logs_p = st.Page(page_intraday_logs, title="Intraday Logs", icon="🧾")
 page_intraday_backtest_p = st.Page(page_intraday_backtest, title="Intraday Backtest", icon="🧪")
