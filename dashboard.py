@@ -7925,7 +7925,7 @@ def page_intraday_tradebook():
         f'<span class="ov-info-icon" title="{_tip}">ℹ️</span></div></div>',
         unsafe_allow_html=True)
 
-    f1, f2, f3 = st.columns(3)
+    f1, f2, f2b, f3 = st.columns(4)
     with f1:
         mode_filter = st.selectbox("Mode", ["paper", "live"], key="intraday_tb_mode")
     with f3:
@@ -7943,24 +7943,43 @@ def page_intraday_tradebook():
     season_start = (pd.to_datetime(positions["date"]).min().date() if not positions.empty
                     else dt.date.today() - dt.timedelta(days=30))
     with f2:
-        since = st.date_input("Since", value=season_start,
+        since = st.date_input("From", value=season_start,
                               key=f"intraday_tb_since_{mode_filter}_{int(include_archived)}")
+    with f2b:
+        until = st.date_input("To", value=dt.date.today(),
+                              key=f"intraday_tb_until_{mode_filter}_{int(include_archived)}")
     if not positions.empty:
-        positions = positions[positions["date"] >= since.isoformat()]
+        positions = positions[(positions["date"] >= since.isoformat())
+                              & (positions["date"] <= until.isoformat())]
     if positions.empty:
-        st.info(f"No {mode_filter} positions recorded yet.")
+        st.info(f"No {mode_filter} positions between {since:%d %b %Y} and {until:%d %b %Y}.")
         return
 
     closed = positions[positions["status"] == "closed"]
-    legs_all = idb.get_legs(mode=mode_filter, include_archived=include_archived)
-    legs_all = legs_all[legs_all["date"] >= since.isoformat()] if not legs_all.empty else legs_all
+    legs_season = idb.get_legs(mode=mode_filter, include_archived=include_archived)
+    legs_all = (legs_season[(legs_season["date"] >= since.isoformat())
+                            & (legs_season["date"] <= until.isoformat())]
+                if not legs_season.empty else legs_season)
     total_pnl = float(legs_all["net_pnl"].sum()) if not legs_all.empty else 0.0
     win_rate = (100 * (legs_all["net_pnl"] > 0).mean()) if not legs_all.empty else float("nan")
+    # Window return: P&L over the capital the window STARTED with (season
+    # start + everything realized before "From"), so a one-month window
+    # reads as that month's return. Not shown with archived trades in
+    # view -- those belong to an earlier capital base.
+    _cap_row = idb.get_capital(mode_filter)
+    window_ret = None
+    if _cap_row and not include_archived and not legs_season.empty:
+        _cap_from = float(_cap_row["starting_capital"]) + float(
+            legs_season.loc[legs_season["date"] < since.isoformat(), "net_pnl"].sum())
+        if _cap_from > 0:
+            window_ret = total_pnl / _cap_from * 100
 
     metrics = [
         _ov_metric_html("Positions", str(len(positions)), f"{len(closed)} closed"),
         _ov_metric_html("Legs", str(len(legs_all)), "target + stop/squareoff exits"),
-        _ov_metric_html("Net P&L", f"₹{total_pnl:+,.2f}", "in selected window",
+        _ov_metric_html("Net P&L", f"₹{total_pnl:+,.2f}",
+                       (f"{window_ret:+.2f}% · " if window_ret is not None else "")
+                       + f"{since:%d %b %Y} – {until:%d %b %Y}",
                        value_cls=("ov-pos" if total_pnl >= 0 else "ov-neg")),
         _ov_metric_html("Win rate (legs)",
                        f"{win_rate:.0f}%" if pd.notna(win_rate) else "—", None),
