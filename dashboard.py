@@ -7916,7 +7916,8 @@ def page_intraday_logs():
 
 def _intraday_return_charts(legs_season: pd.DataFrame, legs_window: pd.DataFrame,
                             since: dt.date, cap_from: float | None) -> None:
-    """Return over the Tradebook's From-To window: a cumulative-return line
+    """Over the Tradebook's From-To window: capital at each day's close, a
+    cumulative-return line
     (0% on "From", measured on the capital the window started with, so it
     compounds correctly) and a per-month return bar chart (each month on
     its own starting capital). cap_from None (archived trades in view --
@@ -7933,6 +7934,37 @@ def _intraday_return_charts(legs_season: pd.DataFrame, legs_window: pd.DataFrame
     y = cum / cap_from * 100 if as_pct else cum
     up = float(y.iloc[-1]) >= 0
     line_color = "#16a34a" if up else "#dc2626"
+
+    if as_pct:
+        # Capital at each day's close = the window's starting capital plus
+        # the window's realized P&L so far -- ends on Final capital when
+        # "To" is today. The season's starting capital is the dashed
+        # reference. Y-range padded off the data, not forced to 0, so a
+        # ~2% move on Rs.10L isn't squashed into a flat line.
+        capital = cap_from + cum
+        season_start_cap = cap_from - float(legs_season.loc[
+            pd.to_datetime(legs_season["date"]) < pd.Timestamp(since), "net_pnl"].sum())
+        with st.container(border=True, key="ov-card-itb-capital"):
+            cfig = go.Figure()
+            cfig.add_trace(go.Scatter(
+                x=capital.index, y=capital, mode="lines+markers", name="Capital",
+                line=dict(color="#378add", width=2), marker=dict(size=6),
+                hovertemplate="%{x|%d %b %Y}<br>₹%{y:,.0f}<extra></extra>"))
+            # Named in the title rather than an on-plot label, which
+            # collides with the line wherever it crosses the reference.
+            cfig.add_hline(y=season_start_cap, line=dict(color="#9ca3af", width=1, dash="dash"))
+            lo = min(float(capital.min()), season_start_cap)
+            hi = max(float(capital.max()), season_start_cap)
+            pad = (hi - lo) * 0.15 or hi * 0.01
+            cfig.update_layout(
+                title=dict(text=f"Capital — ₹{float(capital.iloc[-1]):,.0f} on "
+                                f"{capital.index[-1]:%d %b %Y}"
+                                f"<br><sup>dashed line: season start ₹{season_start_cap:,.0f}</sup>",
+                           x=0, xanchor="left"),
+                height=330, margin=dict(l=10, r=10, t=60, b=10), hovermode="x unified",
+                showlegend=False,
+                yaxis=dict(tickprefix="₹", tickformat=",.0f", range=[lo - pad, hi + pad]))
+            st.plotly_chart(cfig, width="stretch", key="itb_capital_chart")
 
     c1, c2 = st.columns([3, 2])
     with c1:
