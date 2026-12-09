@@ -7972,7 +7972,8 @@ def page_intraday_logs():
 # ---------------------------------------------------------------------------
 
 def _intraday_return_charts(legs_season: pd.DataFrame, legs_window: pd.DataFrame,
-                            since: dt.date, cap_from: float | None) -> None:
+                            since: dt.date, cap_from: float | None,
+                            until: dt.date | None = None) -> None:
     """Over the Tradebook's From-To window: ONE capital/return chart and a
     per-month return bar chart (each month on its own starting capital).
 
@@ -7990,6 +7991,12 @@ def _intraday_return_charts(legs_season: pd.DataFrame, legs_window: pd.DataFrame
     if start >= cum.index[0]:
         start = cum.index[0] - pd.Timedelta(days=1)
     cum = pd.concat([pd.Series([0.0], index=[start]), cum])
+    # Carry the last value flat to "To" (never past today): capital is
+    # unchanged on days without a closed trade, so the line and the title's
+    # "on <date>" should reach the window's end, not stop at the last trade.
+    end = pd.Timestamp(min(until or dt.date.today(), dt.date.today()))
+    if end > cum.index[-1]:
+        cum = pd.concat([cum, pd.Series([float(cum.iloc[-1])], index=[end])])
     as_pct = cap_from is not None and cap_from > 0
     up = float(cum.iloc[-1]) >= 0
     line_color = "#16a34a" if up else "#dc2626"
@@ -8196,7 +8203,7 @@ def page_intraday_tradebook():
         ]
     st.markdown(f'<div class="ov-grid-metrics">{"".join(metrics)}</div>', unsafe_allow_html=True)
     if not legs_all.empty:
-        _intraday_return_charts(legs_season, legs_all, since, _cap_from)
+        _intraday_return_charts(legs_season, legs_all, since, _cap_from, until)
     st.divider()
 
     display = legs_all.merge(
