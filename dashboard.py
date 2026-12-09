@@ -6829,7 +6829,7 @@ _EXIT_TYPE_BADGES = {
 
 
 # ---------------------------------------------------------------------------
-# Page: Intraday Dashboard ("DaysLowVolumnBreakout" strategy)
+# Page: Intraday live runner ("DaysLowVolumnBreakout" strategy)
 # ---------------------------------------------------------------------------
 
 _INTRADAY_EVENT_BADGES = {
@@ -7176,7 +7176,7 @@ def page_intraday_dashboard():
     _mode_badge = ('<span class="ov-badge ov-badge-red">🔴 LIVE</span>' if _mode == "live"
                   else '<span class="ov-badge ov-badge-blue">📝 PAPER</span>')
     st.markdown(
-        f'<div class="ov-header"><div><span class="ov-h1">⚡ Intraday Dashboard</span>'
+        f'<div class="ov-header"><div><span class="ov-h1">⚡ Intraday live runner</span>'
         f'<span class="ov-info-icon" title="{_tip}">ℹ️</span></div>'
         f'<div class="ov-chips">{_mode_badge}'
         f'<span class="ov-chip ov-chip-muted">{dt.date.today():%d %b %Y}</span></div></div>',
@@ -9129,7 +9129,7 @@ def page_guide():
                unsafe_allow_html=True)
     _pages_tour = [
         ("🏠", "Positional Dashboard", "Your portfolio at a glance — equity curve, today's snapshot, live holdings summary."),
-        ("⚡", "Intraday Dashboard", "The DaysLowVolumnBreakout intraday strategy — NIFTY breadth, today's candidates, live signal/position state."),
+        ("⚡", "Intraday live runner", "The DaysLowVolumnBreakout intraday strategy — NIFTY breadth, today's candidates, live signal/position state."),
         ("📡", "Live Rebalance", "Today's proposed sells/buys/top-ups/stop-updates — review and execute, or watch auto-execute run."),
         ("💼", "Positions & Trade", "Your real, live broker holdings and intraday positions, plus manual order entry."),
         ("🔍", "Screener", "The full ranked universe — every gate, every score, browsable and chartable on demand."),
@@ -9171,7 +9171,7 @@ page_rebalance_history_p = st.Page(page_rebalance_history, title="Rebalance Hist
 page_ledger_p = st.Page(page_ledger, title="Ledger", icon="💰")
 page_admin_p = st.Page(page_admin, title="Admin", icon="⚙️")
 page_guide_p = st.Page(page_guide, title="Guide", icon="📘")
-page_intraday_dashboard_p = st.Page(page_intraday_dashboard, title="Intraday Dashboard", icon="⚡", default=True)
+page_intraday_dashboard_p = st.Page(page_intraday_dashboard, title="Intraday live runner", icon="⚡", default=True)
 page_intraday_tradebook_p = st.Page(page_intraday_tradebook, title="Intraday Tradebook", icon="📒")
 page_intraday_logs_p = st.Page(page_intraday_logs, title="Intraday Logs", icon="🧾")
 page_intraday_backtest_p = st.Page(page_intraday_backtest, title="Intraday Backtest", icon="🧪")
