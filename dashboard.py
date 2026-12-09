@@ -8004,9 +8004,12 @@ def _intraday_return_charts(legs_season: pd.DataFrame, legs_window: pd.DataFrame
             fig.add_trace(go.Scatter(
                 x=capital.index, y=capital, mode="lines+markers", name="Capital",
                 line=dict(color=line_color, width=2), marker=dict(size=6),
-                customdata=list(zip(pct.values, cum.values)),
-                hovertemplate=("%{x|%d %b %Y}<br>₹%{y:,.0f}<br>%{customdata[0]:+.2f}% "
-                               "(₹%{customdata[1]:+,.0f})<extra></extra>")))
+                # Hover text formatted here, not via %{customdata:...}
+                # d3 specifiers -- those came through unformatted in the
+                # browser (-0.3628692042537036%).
+                hovertext=[f"₹{c:,.0f}<br>{p:+.2f}% (₹{d:+,.0f})"
+                           for c, p, d in zip(capital.values, pct.values, cum.values)],
+                hovertemplate="%{hovertext}<extra></extra>"))
             # Same values on the % axis, drawn invisibly: plotly only shows
             # an axis that carries a trace. Its range is pinned below.
             fig.add_trace(go.Scatter(x=pct.index, y=pct, yaxis="y2", mode="lines",
@@ -8035,7 +8038,8 @@ def _intraday_return_charts(legs_season: pd.DataFrame, legs_window: pd.DataFrame
             fig.add_trace(go.Scatter(
                 x=cum.index, y=cum, mode="lines+markers", name="Net P&L",
                 line=dict(color=line_color, width=2), marker=dict(size=6),
-                hovertemplate="%{x|%d %b %Y}<br>₹%{y:+,.0f}<extra></extra>"))
+                hovertext=[f"₹{v:+,.0f}" for v in cum.values],
+                hovertemplate="%{hovertext}<extra></extra>"))
             fig.add_hline(y=0, line=dict(color="#9ca3af", width=1))
             fig.update_layout(
                 title=dict(text="Cumulative net P&L (₹)", x=0, xanchor="left"),
@@ -8066,9 +8070,10 @@ def _intraday_return_charts(legs_season: pd.DataFrame, legs_window: pd.DataFrame
         bfig.add_trace(go.Bar(
             x=[m.strftime("%b %Y") for m in mvals.index], y=mvals,
             marker_color=["#16a34a" if v >= 0 else "#dc2626" for v in mvals],
-            customdata=months.values,
-            hovertemplate=("%{x}<br>%{y:+.2f}%<br>₹%{customdata:+,.0f}<extra></extra>"
-                           if as_pct else "%{x}<br>₹%{y:+,.0f}<extra></extra>")))
+            hovertext=[(f"{lbl}<br>{v:+.2f}%<br>₹{r:+,.0f}" if as_pct else f"{lbl}<br>₹{v:+,.0f}")
+                       for lbl, v, r in zip([m.strftime("%b %Y") for m in mvals.index],
+                                            mvals.values, months.values)],
+            hovertemplate="%{hovertext}<extra></extra>"))
         bfig.update_layout(
             title=dict(text="Monthly return" + (" (%)" if as_pct else " (₹)"),
                        x=0, xanchor="left"),
