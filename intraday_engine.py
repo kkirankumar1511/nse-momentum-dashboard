@@ -29,9 +29,12 @@ from __future__ import annotations
 
 import datetime as dt
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
+import requests
+from kiteconnect import exceptions as kite_ex
 
 import config
 import intraday_db as idb
@@ -101,6 +104,28 @@ def _push(title: str, message: str) -> None:
             state_db.delete_push_subscription(dead)
     except Exception as e:
         print(f"[intraday_engine] push notification failed -- {e}")
+
+
+# Transient network failures (DNS, dropped connection, Kite rate limit/5xx).
+# 2026-12-16 12:50: a few seconds of DNS failure on the VPS made ONE 5-min
+# candle refresh raise, which killed the whole engine -- no squareoff step,
+# no day-P&L booking, no signals for the rest of the session.
+_NET_ERRORS = (requests.exceptions.RequestException, kite_ex.NetworkException, OSError)
+
+
+def _retry_net(fn, *args, tries: int = 3, what: str = "", **kwargs):
+    """fn(*args, **kwargs), retried on a transient network error with a
+    short backoff (2s, 4s). Returns None if every try fails -- callers
+    must treat None as "skip this one for now", never crash on it."""
+    for attempt in range(1, tries + 1):
+        try:
+            return fn(*args, **kwargs)
+        except _NET_ERRORS as e:
+            if attempt == tries:
+                print(f"[intraday_engine] network error, giving up on {what or fn.__name__} "
+                      f"after {tries} tries -- {type(e).__name__}: {str(e)[:160]}")
+                return None
+            time.sleep(2 * attempt)
 
 
 # ---------------------------------------------------------------------------
@@ -1225,7 +1250,11 @@ def _build_tracker(c: dict, date_str: str, today: dt.date, window_start: str) ->
     apart on exactly the kind of day-fixed state a late entrant most
     needs to get right."""
     sym = c["symbol"]
-    hist = kite_client.fetch_intraday_candles(sym, days=EMA_WARMUP_DAYS, interval="5minute")
+    hist = _retry_net(kite_client.fetch_intraday_candles, sym, days=EMA_WARMUP_DAYS,
+                      interval="5minute", what=f"{sym} history")
+    if hist is None or hist.empty:
+        print(f"[intraday_engine] {sym}: no history after retries -- not tracked today")
+        return None
     ema21_series = strat.ema21(hist["close"])
     atr14_series = strat.atr14(hist)
     # v5.4 §5m (adopted, supersedes §5l) -- the signal candle must
@@ -1446,6 +1475,25 @@ def run_live(mode: str = "paper") -> None:
     pending_reselect_checkpoints = [] if is_retry_day else ["09:35", "09:40", "09:45"]
     reselected_checkpoints_done: set[str] = set()
 
+    def _squareoff_open() -> None:
+        for t in trackers:
+            if t.position_id is None:
+                continue
+            token = token_by_symbol.get(t.symbol)
+            ltp = _get_live_ltp(ticker, token, t.symbol) if token is not None else None
+            if ltp is None:
+                try:
+                    ltp = kite_client.get_ltp([t.symbol])[t.symbol]
+                except Exception:
+                    pos = idb.get_position(t.position_id)
+                    ltp = pos["entry_price"] if pos else None
+            if ltp is None:
+                continue
+            event = force_squareoff(t, ltp, dt.datetime.now(), mode)
+            if event:
+                print(f"squareoff {t.symbol}: {event}")
+
+    crash: Exception | None = None
     try:
         last_candle_ts = None
         last_pos_candle_ts = None  # v5.2 trail step's own boundary tracker
@@ -1487,8 +1535,11 @@ def run_live(mode: str = "paper") -> None:
                 if (_cp not in reselected_checkpoints_done
                         and boundary.strftime("%H:%M") == strat.checkpoint_candle(_cp)):
                     reselected_checkpoints_done.add(_cp)
-                    _new_cands = _rolling_reselect(date_str, _cp, all_syms, fno_syms,
-                                                   sel["day_bias"], already_selected_symbols, today, mode)
+                    # tries=1: a partial reselect may already have recorded
+                    # candidates, so a failed one is skipped, not repeated.
+                    _new_cands = _retry_net(_rolling_reselect, date_str, _cp, all_syms, fno_syms,
+                                            sel["day_bias"], already_selected_symbols, today, mode,
+                                            tries=1, what=f"{_cp} rolling re-select") or []
                     _new_window_start = strat.checkpoint_candle(_cp)
                     for _c in _new_cands:
                         _nt = _build_tracker(_c, date_str, today, _new_window_start)
@@ -1596,8 +1647,14 @@ def run_live(mode: str = "paper") -> None:
                     # still settle/revise slightly for a few minutes after
                     # its close -- confirmed live 2026-09-17) before
                     # recomputing the continuous EMA21/ATR14 series.
-                    delta = kite_client.fetch_intraday_candles(t.symbol, days=_REFRESH_WINDOW_DAYS,
-                                                               interval="5minute")
+                    delta = _retry_net(kite_client.fetch_intraday_candles, t.symbol,
+                                       days=_REFRESH_WINDOW_DAYS, interval="5minute",
+                                       what=f"{t.symbol} {boundary:%H:%M} candle refresh")
+                    if delta is None:
+                        # Skip this symbol for this one candle; the next
+                        # boundary's 3-day window re-merges it, so the
+                        # EMA/ATR series catch up automatically.
+                        continue
                     row_df = delta[delta.index == boundary]
                     if row_df.empty:
                         continue
@@ -1707,22 +1764,20 @@ def run_live(mode: str = "paper") -> None:
 
         print(f"{squareoff_str} -- squaring off any remaining open positions "
              "(ahead of Zerodha's 15:25 MIS auto-square-off)...")
-        for t in trackers:
-            if t.position_id is None:
-                continue
-            token = token_by_symbol.get(t.symbol)
-            ltp = _get_live_ltp(ticker, token, t.symbol) if token is not None else None
-            if ltp is None:
-                try:
-                    ltp = kite_client.get_ltp([t.symbol])[t.symbol]
-                except Exception:
-                    pos = idb.get_position(t.position_id)
-                    ltp = pos["entry_price"] if pos else None
-            if ltp is None:
-                continue
-            event = force_squareoff(t, ltp, dt.datetime.now(), mode)
-            if event:
-                print(f"squareoff {t.symbol}: {event}")
+        _squareoff_open()
+    except Exception as e:  # noqa: BLE001 -- safety net, re-raised below
+        # Anything the loop didn't handle: don't leave positions unmanaged
+        # and the day's P&L unbooked. Square off what's open NOW, book the
+        # day, alert, then re-raise so the job still reports a failure.
+        crash = e
+        traceback.print_exc()
+        _push(f"KK Trading — ⚠️ intraday engine error ({mode})",
+             f"{type(e).__name__}: {str(e)[:150]} -- squaring off open positions and "
+             f"stopping for today.")
+        try:
+            _squareoff_open()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
     finally:
         ticker.stop()
         try:
@@ -1739,6 +1794,8 @@ def run_live(mode: str = "paper") -> None:
     print(f"\nDay done. Net P&L: Rs.{total_day_pnl:+,.2f}  New capital: Rs.{new_capital:,.2f}")
     _push(f"KK Trading — intraday day done ({mode})",
          f"Net P&L ₹{total_day_pnl:+,.2f} -- new capital ₹{new_capital:,.2f}")
+    if crash is not None:
+        raise crash
 
 
 if __name__ == "__main__":
