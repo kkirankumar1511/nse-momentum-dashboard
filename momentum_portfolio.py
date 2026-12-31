@@ -38,6 +38,7 @@ DEFAULTS = dict(
     reb_shift=0,          # make the monthly selection this many trading days after month end
     sip=0.0,              # money added at each monthly selection (same unit as capital),
                           # or a Series: amount in force from each date
+    deposits=None,        # Series: money added (or taken out, negative) on exact dates
     sip_topup=False,      # also top kept holdings up to target, ignoring drift
     sell_fee=0.0,         # flat charge per sale (depository charge), same unit as capital
     drift=0.25,           # re-weight a kept holding only when this far off target
@@ -232,6 +233,9 @@ def simulate(mk: Market, start, end, weak=None, drop=frozenset(), exposure=None,
             if isinstance(add, pd.Series):
                 add = add.asof(today)
                 add = 0.0 if pd.isna(add) else float(add)
+        if p["deposits"] is not None:   # one dated on a day without trading counts on the next trading day
+            when = p["deposits"].index
+            add += float(p["deposits"][(when > all_days[all_days.get_loc(today) - 1] if today != dates[0] else when >= today) & (when <= today)].sum())
         if add:
             cash += add
             flows[today] = add

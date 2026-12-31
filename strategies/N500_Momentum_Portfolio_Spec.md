@@ -142,3 +142,10 @@ Same test as the NIFTY 50 + Midcap 150 score, with Nifty Next 50 in place of NIF
 Selection 0 / 5 / 10 / 15 trading days after month end at the same 0.20% cost. The planning number is the
 average of the four, not the best. "Split" = a quarter of the money in each, never moved between them.
 No day is chosen from this test.
+
+## Real money: automatic orders and added money (31 Dec 2026)
+
+- **Orders:** the job `momentum_500_orders` (09:17) places the day's orders after the Zerodha login, until 3 pm. Only today's orders and orders that fell short in the last 7 days are placed, never more than their size, and only where the real quantity equals the tradebook. Anything else (split, bonus, trade by hand, a buy above 15% of the portfolio) is reported for a check by hand.
+- **Added money:** any amount, any day. Each evening, cash in Zerodha that the strategy's own orders do not explain (Rs 500 or more) counts as added from the next trading day. It is invested at the next monthly selection, or at the entry after a cash period. This is the rule the instalment backtest used; investing on arrival was not tested.
+- **Money taken out:** counted after it is missing for 3 evenings, because sale money can arrive a day late.
+- **Spare cash** goes to the cash fund, except on days before possible buying, because units bought today cannot pay for buys tomorrow.

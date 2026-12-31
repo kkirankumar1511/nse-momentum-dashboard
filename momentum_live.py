@@ -1,5 +1,5 @@
-"""Real orders for the NIFTY 500 momentum strategy. Every order needs a click on the
-Momentum 500 page; nothing here runs on a schedule.
+"""Real orders for the NIFTY 500 momentum strategy: approved by a click on the Momentum
+500 page or, when automatic orders are on, by the morning job (momentum_live.py --auto).
 
 Orders are the difference between the real account and the strategy's target
 quantities, worked out again from fresh holdings each time. Running it twice, or
@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import threading
+import time
 
 import config
 import kite_client
@@ -18,10 +19,17 @@ import nse_holidays
 import state_db
 
 KEY = "momentum500_live_enabled"
+AUTO = "momentum500_auto_orders"
 OPEN, LAST = dt.time(9, 15), dt.time(15, 20)
 SPLIT_GAP = 0.20      # a price this far from the plan may be a split or bonus: do not trade it
 CASH_MARGIN = 1.005   # leave room for the price moving while orders go in
 FINAL = {"COMPLETE", "REJECTED", "CANCELLED"}
+FILL_WAIT = 20        # seconds to wait for a market order to fill
+AUTO_UNTIL = dt.time(15, 0)
+MAX_BUY = 0.15        # automatic orders: one buy above this share of the portfolio is held back
+NEW_MONEY = 500.0     # unexplained cash below this is charges and rounding
+TRADE_COST = 0.0012   # taxes and charges per side, share of the amount
+RETRY_DAYS = 7        # automatic orders: how long an unfilled order is tried again
 _LOCK = threading.Lock()
 
 
@@ -32,6 +40,15 @@ def enabled() -> bool:
 
 def old_auto_on() -> bool:
     return bool(state_db.get_strategy_value("auto_execute_trades", False))
+
+
+def auto_on() -> bool:
+    return enabled() and bool(state_db.get_strategy_value(AUTO, False))
+
+
+def set_auto(on: bool) -> None:
+    state_db.update_strategy_config({AUTO: bool(on)})
+    config.STRATEGY[AUTO] = bool(on)
 
 
 def set_enabled(on: bool) -> None:
@@ -47,7 +64,7 @@ def real_quantities() -> dict[str, int]:
     hold, pos = kite_client.get_holdings(), kite_client.get_positions()
     if not hold.empty:
         for r in hold.to_dict("records"):
-            q = int(r.get("quantity") or 0) + int(r.get("t1_quantity") or 0)
+            q = int(r.get("quantity") or 0)   # kite_client.get_holdings() has already added unsettled (T1) shares
             out[r["tradingsymbol"]] = out.get(r["tradingsymbol"], 0) + q
     if not pos.empty:
         for r in pos.to_dict("records"):
@@ -108,7 +125,7 @@ def price_and_fit(rows: list[dict], ltp: dict[str, float], plan_px: dict[str, fl
     out = []
     for r in rows:
         p = ltp.get(r["symbol"])
-        r = {**r, "price": p, "note": ""}
+        r = {**r, "price": p, "note": "", "wanted": r["qty"]}
         ref = plan_px.get(r["symbol"])
         if not p:
             r.update(qty=0, note="No live price")
@@ -147,14 +164,17 @@ def blockers(v: dict, now: dt.datetime) -> list[str]:
     return out
 
 
-def proposal(v: dict, sell_others: bool = False) -> dict:
-    """Fresh comparison with prices. Reads the account, changes nothing."""
+def proposal(v: dict, sell_others: bool = False, select=None) -> dict:
+    """Fresh comparison with prices. Reads the account, changes nothing.
+    select(rows, real) can narrow the orders down (automatic mode)."""
     real = real_quantities()
     c = compare(v, real)
     rows = list(c["orders"])
     if sell_others:
         rows += [dict(action="SELL", symbol=s, qty=real[s], have=real[s], target=0, reason="Not part of this strategy")
                  for s in c["others"]]
+    if select:
+        rows = select(rows, real)
     ltp = prices([r["symbol"] for r in rows])
     plan_px = {**{h["symbol"]: h["price"] for h in v["holdings"]}, **{o["symbol"]: o["price"] for o in v["orders"]}}
     cash = spendable()
@@ -193,7 +213,8 @@ def _place(rows, stops, log, progress, span) -> None:
     for i, r in enumerate(rows):
         progress(f"{r['action']} {r['symbol']}", span[0] + (span[1] - span[0]) * i / max(len(rows), 1))
         e = dict(time=dt.datetime.now().isoformat(timespec="seconds"), action=r["action"], symbol=r["symbol"],
-                 qty=r["qty"], filled=0, price=None, status="FAILED", order_id=None, note=r["note"], reason=r["reason"])
+                 qty=r["qty"], wanted=r["wanted"], filled=0, price=None, status="FAILED", order_id=None, note=r["note"],
+                 reason=r["reason"])
         log.append(e)
         try:
             if r["action"] == "SELL":
@@ -203,7 +224,7 @@ def _place(rows, stops, log, progress, span) -> None:
             ids[e["order_id"]] = (r, e)
         except Exception as x:
             e["note"] = str(x)[:200]
-    fills = lr._fetch_order_fills(list(ids), wait_s=20)
+    fills = lr._fetch_order_fills(list(ids), wait_s=FILL_WAIT)
     for oid, (r, e) in ids.items():
         f = fills.get(oid)
         if not f:
@@ -217,7 +238,21 @@ def _place(rows, stops, log, progress, span) -> None:
                 e["note"] = f"Filled, but not saved in the tradebook: {x}"
 
 
-def _park() -> dict | None:
+def buying_may_follow(day: dt.date) -> bool:
+    """True when the next trading day can bring buys. Cash fund units bought today could
+    not be turned back into usable cash by then."""
+    return day == mp.week_check(day) or mp.next_trading_day(day).month != day.month
+
+
+def _save_log(entries: list[dict]) -> None:
+    if entries:
+        with open(mp._path("live_orders.jsonl"), "a", encoding="utf-8") as f:
+            f.writelines(json.dumps(e) + "\n" for e in entries)
+
+
+def _park(day: dt.date | None = None) -> dict | None:
+    if buying_may_follow(day or dt.date.today()):
+        return None
     sw = lr.sweep_idle_cash()
     return sw and dict(time=dt.datetime.now().isoformat(timespec="seconds"), action="CASH FUND", symbol=sw["symbol"],
                        qty=sw.get("qty", 0), filled=sw.get("qty", 0), price=sw.get("price"),
@@ -230,15 +265,17 @@ def park_cash(now=None) -> dict | None:
     t = now or dt.datetime.now()
     if not enabled() or old_auto_on() or not nse_holidays.is_trading_day(t.date()) or not OPEN <= t.time() <= LAST:
         raise RuntimeError("Only while real orders are on, from 9:15 am to 3:20 pm on a trading day.")
-    e = _park()
+    e = _park(t.date())
     if e:
         with open(mp._path("live_orders.jsonl"), "a", encoding="utf-8") as f:
             f.write(json.dumps(e) + "\n")
     return e
 
 
-def execute(v: dict, expected: list[dict], sell_others: bool = False, progress_cb=None, now=None) -> list[dict]:
-    """Places the orders the user just approved. Stops without trading if anything changed since."""
+def execute(v: dict, expected: list[dict] | None, sell_others: bool = False, progress_cb=None, now=None,
+            select=None) -> list[dict]:
+    """Places the orders the user just approved (expected), or in automatic mode those that
+    select() lets through. Stops without trading if anything changed since the user looked."""
     progress = progress_cb or (lambda *_: None)
     if not _LOCK.acquire(blocking=False):
         raise RuntimeError("Orders are already being placed.")
@@ -246,11 +283,12 @@ def execute(v: dict, expected: list[dict], sell_others: bool = False, progress_c
         stop = blockers(v, now or dt.datetime.now())
         if stop:
             raise RuntimeError(" ".join(stop))
-        p = proposal(v, sell_others)
+        p = proposal(v, sell_others, select)
         if p["waiting"]:
             raise RuntimeError(f"Orders still open in Zerodha for {', '.join(p['waiting'])}. Wait or cancel them first.")
         key = lambda rows: {(r["action"], r["symbol"]): r["qty"] for r in rows if r["qty"]}
-        new, seen = key(p["rows"]), key(expected)
+        new = key(p["rows"])
+        seen = new if expected is None else key(expected)
         # a buy may shrink because prices rose; it may never grow, and nothing new may appear
         if any(k not in seen or q > seen[k] or (k[0] == "SELL" and q != seen[k]) for k, q in new.items()):
             raise RuntimeError("Your account or the order list changed since you looked. Check it again and retry.")
@@ -274,6 +312,7 @@ def execute(v: dict, expected: list[dict], sell_others: bool = False, progress_c
                                     symbol=sw["symbol"], qty=sw.get("qty", 0), filled=sw.get("qty", 0), price=sw.get("price"),
                                     status="FAILED" if sw.get("error") else "PLACED", order_id=sw.get("order_id"),
                                     note=sw.get("error", ""), reason="Release cash for buying"))
+                lr.wait_for_cash(need)   # sale money can take a moment to show up
                 have = lr.cash_available_for_swing(kite_client.get_margins()["equity"]["available"]["live_balance"])
                 fit = []
                 for r in buys:   # money from a failed or part-filled sale must not be spent
@@ -285,17 +324,15 @@ def execute(v: dict, expected: list[dict], sell_others: bool = False, progress_c
                         fit.append({**r, "qty": q})
                     else:
                         log.append(dict(time=dt.datetime.now().isoformat(timespec="seconds"), action="BUY", symbol=r["symbol"],
-                                        qty=r["qty"], filled=0, price=None, status="SKIPPED", order_id=None,
+                                        qty=r["qty"], wanted=r["wanted"], filled=0, price=None, status="SKIPPED", order_id=None,
                                         note=r["note"], reason=r["reason"]))
                 _place(fit, stops, log, progress, (0.5, 0.95))
             if all(e["status"] in FINAL | {"REMOVED", "SKIPPED", "FAILED"} for e in log if e["action"] != "CASH FUND"):
-                e = _park()
+                e = _park((now or dt.datetime.now()).date())
                 if e:
                     log.append(e)
         finally:
-            if log:
-                with open(mp._path("live_orders.jsonl"), "a", encoding="utf-8") as f:
-                    f.writelines(json.dumps(e) + "\n" for e in log)
+            _save_log(log)
         return log
     finally:
         _LOCK.release()
@@ -307,3 +344,247 @@ def order_log(limit=200) -> list[dict]:
             return [json.loads(x) for x in f if x.strip()][-limit:][::-1]
     except FileNotFoundError:
         return []
+
+
+# ---------------------------------------------------------------- new money
+
+def order_cash(log: list[dict]) -> dict[str, float]:
+    """{order id: cash it brought (+) or used (-)}. log is newest first; the newest line of an order counts."""
+    out = {}
+    for e in log:
+        if e["action"] in ("BUY", "SELL") and e["order_id"] and e["order_id"] not in out:
+            amount = e["filled"] * (e["price"] or 0.0)
+            out[e["order_id"]] = amount * (1 - TRADE_COST) - (mp.SELL_FEE if amount else 0) if e["action"] == "SELL" else -amount * (1 + TRADE_COST)
+    return out
+
+
+def find_new_money(state: dict, nxt: dt.date, now: dt.datetime) -> str | None:
+    """Evening check: cash in Zerodha that this strategy's own orders do not explain is money the user
+    added. Any amount, any day. Saved in state["deposits"] from the next trading day, and in the ledger.
+    Cash that is missing must stay missing for 3 evenings: sale money can arrive a day late."""
+    if not enabled() or now.time() < mp.CLOSE_READY or now.date() >= nxt:
+        return None
+    if open_orders():
+        return "Orders are still open in Zerodha, so new money was not checked."
+    have, flows = spendable(), order_cash(order_log(5000))
+    m = state.get("money")
+    if m is None:
+        state["money"] = dict(expected=have, done=flows, low=0, day=str(now.date()))
+        return None
+    m = dict(m, expected=m["expected"] + sum(flows.values()) - sum(m["done"].values()), done=flows)
+    state["money"] = m
+    extra = have - m["expected"]
+    if abs(extra) < NEW_MONEY:
+        m.update(low=0, day=str(now.date()))
+        return None
+    if extra < 0:
+        if m["day"] != str(now.date()) or not m["low"]:
+            m.update(low=m["low"] + 1, day=str(now.date()))
+        if m["low"] < 3:
+            return f"Rs.{-extra:,.0f} less cash than expected. Counted as taken out if still missing after 3 evenings."
+    else:
+        real = real_quantities()
+        gone = [s for s, p in state_db.get_open_positions().items() if real.get(s, 0) < int(p["qty"])]
+        if gone:
+            return (f"Rs.{extra:,.0f} extra cash found, but fewer shares than expected of {', '.join(gone)}. "
+                    "Not counted as new money until this is cleared up.")
+    m.update(expected=have, low=0, day=str(now.date()))
+    dep = state.setdefault("deposits", {})
+    dep[str(nxt)] = dep.get(str(nxt), 0.0) + round(extra, 2)
+    since = now.date() - dt.timedelta(days=7)
+    if not any(d >= since and abs(a - extra) <= max(NEW_MONEY, abs(extra) * 0.02) for d, a in state_db.get_capital_flows()):
+        state_db.record_cash_flow(str(now.date()), round(extra, 2), "Found by Momentum 500: money " + ("added" if extra > 0 else "taken out"))
+    return None
+
+
+# ---------------------------------------------------------------- automatic mode
+
+def shortfalls(log: list[dict], today: dt.date) -> dict[tuple[str, str], int]:
+    """{(action, symbol): shares} still missing from the latest order for each stock.
+    log is newest first, as order_log() returns it."""
+    out, seen = {}, set()
+    for e in log:
+        if e["action"] not in ("BUY", "SELL") or e["symbol"] in seen:
+            continue
+        seen.add(e["symbol"])
+        left = int(e.get("wanted", e["qty"])) - int(e["filled"])
+        if left > 0 and (today - dt.date.fromisoformat(e["time"][:10])).days <= RETRY_DAYS:
+            out[e["action"], e["symbol"]] = left
+    return out
+
+
+def auto_select(v: dict, booked: dict[str, int], short: dict, held_back: list[str]):
+    """Which differences may trade without a click: today's orders and earlier unfilled ones, never
+    more than their size, and only where the account agrees with the tradebook. The rest is reported.
+    A split, a bonus or a trade made by hand therefore never sets off an order."""
+    due = {(o["action"], o["symbol"]): o["qty"] for o in v["orders"]}
+
+    def pick(rows, real):
+        out = []
+        for r in rows:
+            s, k = r["symbol"], (r["action"], r["symbol"])
+            allowed = due.get(k, 0) + short.get(k, 0)
+            have, book = real.get(s, 0), booked.get(s, 0)
+            why = ""
+            if have != book:
+                why = f"you own {have}, the tradebook says {book} (split, bonus or a trade by hand?)"
+            elif any(n.startswith(f"{s}:") for n in v["notes"]):
+                why = "possible split or bonus"
+            elif not allowed:
+                why = "not in today's orders"
+            else:
+                q = r["qty"] if r["action"] == "SELL" and r["target"] == 0 else min(r["qty"], allowed)
+                if r["action"] == "BUY" and q * v["prices"].get(s, 0) > MAX_BUY * v["base"]:
+                    why = "larger than 15% of the portfolio"
+                else:
+                    out.append({**r, "qty": q})
+            if why:
+                held_back.append(f"{r['action']} {s} {r['qty']}: {why}")
+        return out
+    return pick
+
+
+def _say(x) -> None:
+    print(f"{dt.datetime.now():%H:%M:%S} {x}", flush=True)
+
+
+def _alert(title, body) -> None:
+    _say(f"ALERT {title}: {body}")
+    try:
+        mp.push(title, body)
+    except Exception as e:
+        _say(f"alert not sent: {e}")
+
+
+def _tell_once(held_back: list[str]) -> None:
+    """Held-back orders are reported when they change, not every morning."""
+    path = mp._path("held_back.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            old = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        old = []
+    if held_back and held_back != old:
+        _alert("Momentum 500: please check", "Not placed automatically:\n" + "\n".join(held_back)
+               + "\nOpen Momentum 500 and press Compare with my account.")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(held_back, f)
+
+
+def _today(log: list[dict], since: str) -> list[dict]:
+    """Newest line of each buy or sell order logged at or after `since`, newest first."""
+    out, seen = [], set()
+    for e in log:
+        k = e["order_id"] or (e["time"], e["action"], e["symbol"])
+        if e["action"] in ("BUY", "SELL") and e["time"] >= since and k not in seen:
+            seen.add(k)
+            out.append(e)
+    return out
+
+
+def _finish_open(stops: dict, clock, wait) -> None:
+    """Follows today's orders that were still open and books what filled later."""
+    todo = [e for e in _today(order_log(), str(clock().date())) if e["order_id"] and e["status"] not in FINAL]
+    while todo and clock().time() < dt.time(15, 25):
+        fills = lr._fetch_order_fills([e["order_id"] for e in todo], wait_s=0)
+        for e in list(todo):
+            f = fills.get(e["order_id"])
+            if f and f["status"] in FINAL:
+                more = f["filled_qty"] - e["filled"]
+                e.update(status=f["status"], filled=f["filled_qty"], price=f["avg_price"] or None, note="Finished later")
+                if more > 0:
+                    _book(e, more, f["avg_price"], stops.get(e["symbol"], 0.0))
+                _save_log([e])
+                todo.remove(e)
+        if todo:
+            wait(120)
+
+
+def _view() -> dict:
+    with open(mp._path("view.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def auto_run(clock=dt.datetime.now, wait=time.sleep) -> str:
+    """Morning job: waits for today's login, places today's orders, reports. Returns a summary."""
+    told, runs, held_back, last, v = False, 0, [], "", None
+    began = clock().isoformat(timespec="seconds")
+    while clock().time() < AUTO_UNTIL and auto_on():   # switching it off also stops a waiting job
+        v, today = _view(), clock().date()
+        try:
+            kite = kite_client.get_kite()
+            kite.profile()
+        except Exception as e:
+            _say(f"no Zerodha login yet: {type(e).__name__}")
+            if not told and (v["orders"] or v["next_open"] < str(today)):
+                _alert("Momentum 500: login needed", "Log in to Zerodha. Today's orders start by themselves after that.")
+                told = True
+            wait(120)
+            continue
+        try:
+            if v["next_open"] < str(today):   # last evening's update did not run
+                _say("results are old, updating first")
+                mp.update(kite)
+                v = _view()
+            _finish_open(v.get("stops", {}), clock, wait)
+            lr.detect_corporate_actions()     # shows share-count changes on Positions & Trade
+            held_back = []
+            booked = {s: int(p["qty"]) for s, p in state_db.get_open_positions().items()}
+            pick = auto_select(v, booked, shortfalls(order_log(), today), held_back)
+            new = execute(v, None, now=clock(), select=pick)
+            last = ""
+            runs += 1
+            _finish_open(v.get("stops", {}), clock, wait)
+            again = [e for e in new if e["action"] in ("BUY", "SELL") and e["status"] in ("FAILED", "REJECTED", "CANCELLED", "SKIPPED")]
+            if not again or runs >= 3:
+                break
+            wait(60)
+        except Exception as e:
+            last = str(e) or type(e).__name__
+            _say(f"will retry: {last}")
+            wait(120)
+    trades = _today(order_log(), began)
+    if v is None or (not trades and not runs):
+        if not auto_on():
+            return "Switched off while waiting"
+        missed = [dict(time=clock().isoformat(timespec="seconds"), action=o["action"], symbol=o["symbol"], qty=o["qty"],
+                       wanted=o["qty"], filled=0, price=None, status="MISSED", order_id=None, note=last or "No Zerodha login",
+                       reason=o["reason"]) for o in (v or {}).get("orders", [])]
+        _save_log(missed)     # tried again on the next trading day
+        if missed or last:
+            _alert("Momentum 500: orders NOT placed", f"{len(missed)} orders were missed. {last or 'No Zerodha login before 3 pm.'} "
+                   "They are tried again on the next trading day.")
+        return f"{len(missed)} orders missed"
+    latest, filled = {}, {}
+    for e in trades:
+        k = (e["action"], e["symbol"])
+        latest.setdefault(k, e)
+        filled[k] = filled.get(k, 0) + e["filled"]
+    bad = [e for e in latest.values() if e["status"] != "COMPLETE"]
+    if trades:
+        body = [f"{a} {s} {q}" + (f" @ Rs.{latest[a, s]['price']:,.1f}" if latest[a, s]["price"] else "")
+                for (a, s), q in filled.items() if q]
+        body += [f"NOT DONE: {e['action']} {e['symbol']} {e['qty']} ({e['status']}) {e['note']}"[:120] for e in bad]
+        body += [f"Problem: {last}"] if last else []
+        body += [f"{e['symbol']}: {e['note']}" for e in latest.values() if "not saved" in e["note"]]
+        _alert(f"Momentum 500: {len(latest) - len(bad)} of {len(latest)} orders done", "\n".join(body))
+    _tell_once(held_back)
+    return f"{len(latest) - len(bad)} of {len(latest)} orders done, {len(held_back)} held back"
+
+
+def main_auto() -> None:
+    if not nse_holidays.is_trading_day(dt.date.today()):
+        return _say("Skipping: holiday or weekend.")
+    if not auto_on():
+        return _say("Automatic orders are off.")
+    with state_db.job_run("momentum_500_orders", "scheduled") as jr:
+        jr["summary"] = auto_run()
+        _say(jr["summary"])
+
+
+if __name__ == "__main__":
+    import sys
+    if "--auto" in sys.argv:
+        main_auto()
+    else:
+        print("Usage: python momentum_live.py --auto")

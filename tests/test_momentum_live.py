@@ -50,7 +50,7 @@ class Broker:
     def install(self):
         k = kite_client
         k.place_order = self.order
-        k.get_holdings = lambda: pd.DataFrame([dict(tradingsymbol=s, quantity=q - (q // 2), t1_quantity=q // 2, average_price=1.0,
+        k.get_holdings = lambda: pd.DataFrame([dict(tradingsymbol=s, quantity=q, t1_quantity=q // 2, average_price=1.0,
                                                     last_price=self.px[s]) for s, q in self.hold.items()])
         k.get_positions = lambda: pd.DataFrame()
         k.get_orders = lambda: pd.DataFrame(self.book)
@@ -68,7 +68,7 @@ DAY = dt.datetime(2027, 1, 4, 9, 20)
 
 
 def view(targets, orders=(), px=None, ours=(), nxt="2027-01-04"):
-    return dict(targets=targets, ours=list(ours), holdings=[], next_open=nxt, stops={s: 1.0 for s in targets},
+    return dict(targets=targets, ours=list(ours), notes=[], base=1e6, value=1e6, prices={**PX, **(px or {})}, holdings=[], next_open=nxt, stops={s: 1.0 for s in targets},
                 orders=[dict(action="BUY", symbol=s, qty=q, price=(px or {}).get(s, 100.0), reason="New pick") for s, q in orders])
 
 
@@ -170,25 +170,213 @@ v9 = view({"BBB": 10}, [("BBB", 10)], {"BBB": 50.0}, ours=["AAA"])
 assert {e["symbol"]: e["status"] for e in go(v9)} == {"AAA": "FAILED", "BBB": "SKIPPED"} and not b.sent
 
 # 10. The old strategy's scheduled jobs stand down.
-lr.nse_holidays.is_trading_day = lambda d: True
+is_open, lr.nse_holidays.is_trading_day = lr.nse_holidays.is_trading_day, lambda d: True
 lr.propose_rebalance = lr.check_gap_down_stops = lambda *a, **k: 1 / 0
 state_db.post_due_recurring_charges = lambda: []
 lr.main()
 lr.main_gap_check()
+lr.nse_holidays.is_trading_day = is_open
 
-# 11. Monthly amount: a change leaves earlier months alone.
-start = dt.date(2026, 12, 31)
-mp.save_state(dict(start=start, sip=20000.0))
-mp.set_sip(5000, dt.date(2027, 3, 10))
-mp.set_sip(7000, dt.date(2027, 3, 10))
-s = mp.sip_plan(mp.load_state())
-assert [s.asof(pd.Timestamp(d)) for d in ("2027-01-01", "2027-03-10", "2027-03-11")] == [20000, 20000, 7000]
-
-# 12. Phone alert wording.
-base = dict(orders=[], next_open="2027-01-04", data_to="2027-01-01", in_cash=True, instalment_due=False, instalment=0,
-            market_score=0.0, markets=[dict(name="NIFTY NEXT 50", gap_pct=-.2)])
+# 11. Phone alert wording.
+base = dict(orders=[], next_open="2027-01-04", data_to="2027-01-01", in_cash=True, new_money=0.0, waiting_money=0.0,
+            next_month_check="2027-01-29", market_score=0.0, markets=[dict(name="NIFTY NEXT 50", gap_pct=-.2)])
 assert "weekly market check" in mp.alert(base)[0] and "Stay in cash" in mp.alert(base)[1]
-assert mp.alert({**base, "data_to": "2027-01-05"}) is None
-assert "Rs.20,000" in mp.alert({**base, "data_to": "2027-01-05", "instalment_due": True, "instalment": 20000.0})[1]
+quiet = {**base, "data_to": "2027-01-05"}
+assert mp.alert(quiet) is None
+t = mp.alert({**quiet, "new_money": 13500.0})
+assert "new money found" in t[0] and "Rs.13,500" in t[1] and "market check passes" in t[1], t
+assert "29 Jan" in mp.alert({**quiet, "new_money": 13500.0, "waiting_money": 13500.0, "in_cash": False})[1]
+assert "by 3:30 pm on Fri 29 Jan" in mp.alert({**quiet, "next_open": "2027-01-29"})[1]
 assert "1 order for" in mp.alert({**base, "orders": [dict(action="BUY", symbol="A", qty=1, price=5.0, reason="x")]})[0]
+assert [mp.month_check(dt.date(2027, m, 4)) for m in (1, 2)] == [dt.date(2027, 1, 29), dt.date(2027, 2, 26)]
+
+
+def clean():
+    """Empty log, no positions, no ledger."""
+    mp.DIR = tempfile.mkdtemp()
+    for x in list(state_db.get_open_positions()):
+        state_db.close_position(x, 1.0)
+    c = state_db.get_conn()
+    c.execute("DELETE FROM cash_flows")
+    c.commit()
+    c.close()
+
+
+# 12. New money: any amount, any day; trades, charges and late sale money are not new money.
+lr._fetch_order_fills = wait
+clean()
+b = Broker(20000, {}, PX).install()
+state = {}
+eve = lambda d: dt.datetime(2027, 1, d, 16, 5)
+look = lambda d: ml.find_new_money(state, mp.next_trading_day(dt.date(2027, 1, d)), eve(d))
+assert look(4) is None and "deposits" not in state
+b.cash += 13500
+assert ml.find_new_money(state, dt.date(2027, 1, 6), dt.datetime(2027, 1, 5, 11, 0)) is None and "deposits" not in state
+look(5)
+assert state["deposits"] == {"2027-01-06": 13500.0}, state
+look(5)     # a second update the same evening adds nothing
+assert state["deposits"] == {"2027-01-06": 13500.0}
+assert [a for _, a in state_db.get_capital_flows()] == [13500.0]
+ml.execute(view({"AAA": 100}, [("AAA", 100)], nxt="2027-01-06"), None, now=dt.datetime(2027, 1, 6, 9, 20))
+assert b.hold["AAA"] == 100
+b.cash -= 15    # charges
+look(6)
+assert len(state["deposits"]) == 1
+b.cash += 2500  # added on the same day as a sale
+ml.execute(view({"AAA": 40}, [], ours=["AAA"], nxt="2027-01-07"), None, now=dt.datetime(2027, 1, 7, 9, 20))
+look(7)
+assert abs(state["deposits"]["2027-01-08"] - 2500) < 30, state["deposits"]
+b.cash -= 4000   # sale money arriving late: gone for one evening, then back
+assert "less cash" in look(8) and "less cash" in look(8)
+b.cash += 4000
+assert look(11) is None and len(state["deposits"]) == 2
+b.cash -= 4000   # really taken out
+assert look(12) and look(13) and look(14) is None and abs(state["deposits"]["2027-01-15"] + 4000) < 30, state["deposits"]
+b.hold["AAA"] = 0   # sold by hand
+b.cash += 4000
+assert "fewer shares" in look(15) and len(state["deposits"]) == 3
+b.hold["AAA"] = 40
+b.cash += 6000
+state_db.record_cash_flow("2027-01-18", 10000.0, "typed by hand")
+look(18)
+assert sum(abs(a - 10000) < 60 for _, a in state_db.get_capital_flows()) == 1, state_db.get_capital_flows()
+ml.set_enabled(False)
+b.cash += 9000
+assert look(19) is None and len(state["deposits"]) == 4
+ml.set_enabled(True)
+
+# 13. The morning job.
+said = []
+mp.push = lambda t, x: said.append((t, x))
+
+
+class Clock:
+    def __init__(self, t):
+        self.t = t
+
+    def now(self):
+        return self.t
+
+    def wait(self, s):
+        self.t += dt.timedelta(seconds=s)
+        for f in list(self.on):
+            if self.t.time() >= f[0]:
+                self.on.remove(f)
+                f[1]()
+
+    on = []
+
+
+logged_in = [True]
+
+
+class Kite:
+    def profile(self):
+        if not logged_in[0]:
+            raise Exception("TokenException")
+
+
+kite_client.get_kite = lambda: Kite()
+ml.FILL_WAIT = 0
+
+
+real_dt = ml.dt.datetime
+class FakeNow(real_dt):   # the log's own time stamps follow the fake day
+    @classmethod
+    def now(cls, tz=None):
+        return NOW[0]()
+NOW = [lambda: DAY]
+import types
+ml.dt = types.SimpleNamespace(**{k: getattr(dt, k) for k in ("date", "time", "timedelta")}, datetime=FakeNow)
+
+
+def run(v, day=4, at=(9, 17), on=()):
+    said.clear()
+    mp.save_view(v)
+    c = Clock(dt.datetime(2027, 1, day, *at))
+    c.on = list(on)
+    NOW[0] = c.now
+    return ml.auto_run(c.now, c.wait), c
+
+
+clean()
+b = Broker(20000, {}, PX).install()
+v = view({"AAA": 10, "CCC": 5}, [("AAA", 10), ("CCC", 5)], {"CCC": 1000.0})
+assert not ml.auto_on()
+run(v)
+assert not b.sent                                   # off: nothing happens
+ml.set_auto(True)
+out, _ = run(v)
+assert out.startswith("2 of 2") and b.hold["AAA"] == 10 and b.hold["CCC"] == 5 and "2 of 2" in said[0][0], (out, said)
+n = len(b.sent)
+run(v, at=(9, 40))
+assert not [x for x in b.sent[n:] if x[1] != "LIQUIDCASE"] and not said     # again: nothing twice, no alert
+
+# Login only at 11: one reminder, then the orders.
+clean()
+b = Broker(20000, {}, PX).install()
+logged_in[0] = False
+out, c = run(v, on=[(dt.time(11, 0), lambda: logged_in.__setitem__(0, True))])
+assert [t for t, _ in said][0].endswith("login needed") and len(said) == 2 and b.hold["AAA"] == 10 and c.t.hour == 11, said
+
+# No login all day: reported, nothing sent, caught up the next day although the plan lists no orders then.
+clean()
+b = Broker(20000, {}, PX).install()
+logged_in[0] = False
+out, _ = run(v)
+assert out == "2 orders missed" and "NOT placed" in said[-1][0] and not b.sent
+logged_in[0] = True
+run(view({"AAA": 10, "CCC": 5}, [], nxt="2027-01-05"), day=5)
+assert b.hold["AAA"] == 10 and b.hold["CCC"] == 5, b.hold
+
+# A split (shares doubled) and a sale by hand set off no order; told once only.
+b.hold["AAA"], b.hold["CCC"] = 20, 2
+n = len(b.sent)
+held = view({"AAA": 10, "CCC": 5}, [], nxt="2027-01-06")
+run(held, day=6)
+assert not [x for x in b.sent[n:] if x[1] != "LIQUIDCASE"] and len(said) == 1 and "AAA" in said[0][1] and "CCC" in said[0][1], said
+run({**held, "next_open": "2027-01-07"}, day=7)
+assert not said
+
+# An unknown old stock is never touched.
+clean()
+b = Broker(5000, {"OLD": 3}, PX).install()
+run(view({"AAA": 10}, [("AAA", 10)]))
+assert b.hold["OLD"] == 3 and b.hold["AAA"] == 10
+
+# An order that fills late is booked once; a buy far above the usual size is held back.
+clean()
+b = Broker(20000, {}, PX).install()
+b.stuck = {"AAA"}
+
+
+def fill():
+    b.book[0].update(status="COMPLETE", filled_quantity=10)
+    b.hold["AAA"] = 10
+
+
+run(view({"AAA": 10}, [("AAA", 10)]), on=[(dt.time(9, 20), fill)])
+assert state_db.get_open_positions()["AAA"]["qty"] == 10 and "1 of 1" in said[0][0], said
+assert sum(x[1] == "AAA" for x in b.sent) == 1
+clean()
+b = Broker(20000, {}, PX).install()
+run({**view({"CCC": 5}, [("CCC", 5)], {"CCC": 1000.0}), "base": 20000.0})
+assert not any(x[1] == "CCC" for x in b.sent) and "15%" in said[0][1], said
+
+# Sold at a stop; the whole holding goes, and a failed sale is tried again the next day.
+clean()
+b = Broker(20000, {}, PX).install()
+run(view({"AAA": 10}, [("AAA", 10)]))
+b.reject = {"AAA"}
+sell = view({}, [], ours=["AAA"], nxt="2027-01-05")
+sell["orders"] = [dict(action="SELL", symbol="AAA", qty=10, price=100.0, reason="Trailing stop hit")]
+run(sell, day=5)
+assert "0 of 1" in said[0][0] and "NOT DONE" in said[0][1], said
+b.reject = set()
+run({**view({}, [], ours=["AAA"], nxt="2027-01-06")}, day=6)
+assert b.hold["AAA"] == 0 and "AAA" not in state_db.get_open_positions()
+
+# Day before the weekly check's buys: spare cash stays free. Midweek it is parked.
+assert ml.buying_may_follow(dt.date(2027, 1, 8)) and not ml.buying_may_follow(dt.date(2027, 1, 6))
+assert ml.buying_may_follow(dt.date(2027, 3, 31))
 print("all momentum_live checks passed")

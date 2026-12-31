@@ -59,7 +59,8 @@ def latest_close(now: dt.datetime) -> dt.date:
 
 def next_step(v: dict) -> tuple[str, str]:
     """(alert style, sentence) saying what to do now."""
-    sip = f" Add the monthly {rupees(v['instalment'])} on {day(v['next_open'])}." if v["instalment_due"] else ""
+    sip = (f" {rupees(v['waiting_money'])} of new money waits for the monthly buying after the close on "
+           f"{day(v['next_month_check'])}." if v["waiting_money"] else "")
     if v["orders"]:
         sells = sum(o["action"] == "SELL" for o in v["orders"])
         buys = len(v["orders"]) - sells
@@ -140,7 +141,8 @@ def _place_orders(v, rows, sell_others, progress_cb=None):
 def _real_account(v, table_html, csv_download, now):
     """Compare the real account with the strategy and, when switched on, place approved orders."""
     on = ml.enabled()
-    _title("Your real account", "Real orders are ON" if on else "Real orders are off", "var(--ov-red)" if on else "var(--ov-border)")
+    auto = ml.auto_on()
+    _title("Your real account", ("Automatic orders are ON" if auto else "Real orders are ON, you approve each batch") if on else "Real orders are off", "var(--ov-red)" if on else "var(--ov-border)")
     _job_status(ORDERS_JOB, "n500_order_error", "Orders stopped.")
     job = get_background_job(ORDERS_JOB)
     busy = job is not None and not job["done"]
@@ -200,7 +202,8 @@ def _real_account(v, table_html, csv_download, now):
         try:
             e = ml.park_cash(now)
             if e is None:
-                st.info("No spare cash to park, or the cash fund is switched off in Admin.")
+                st.info("Nothing parked. Either there is no spare cash, the fund is off in Admin, or buying may follow on the "
+                        "next trading day, when fund units bought today could not be used yet.")
             elif e["status"] == "FAILED":
                 st.error(f"Zerodha refused it: {e['note']}")
             else:
@@ -209,7 +212,7 @@ def _real_account(v, table_html, csv_download, now):
             st.error(str(x))
     with st.expander("Settings"):
         want = st.toggle("Use this strategy with real money", value=on, key=f"n500_live_{on}", disabled=busy,
-                         help="Turns the order button on. Each batch still needs your approval. The old strategy's daily scan, "
+                         help="Turns the order button on. The old strategy's daily scan, "
                               "gap check and order buttons stop while this is on.")
         if want != on:
             st.warning("The old strategy will stop: no daily scan, no 9:16 gap check. Its stop orders in Zerodha stay until you sell those stocks."
@@ -220,11 +223,23 @@ def _real_account(v, table_html, csv_download, now):
                     st.rerun()
                 except ValueError as e:
                     st.error(str(e))
-        c, d = st.columns([1, 1], vertical_alignment="bottom")
-        amount = c.number_input("Monthly amount (₹)", min_value=0, max_value=10_000_000, step=1000, value=int(v["sip"]), key="n500_sip")
-        if d.button("Save monthly amount", key="n500_sip_save", disabled=amount == int(v["sip"])):
-            first = mp.set_sip(amount)
-            st.success(f"Saved. It applies from {first:%d %b %Y} and shows after the next update.")
+        if on:
+            hands_off = st.toggle("Place orders automatically each morning", value=auto, key=f"n500_auto_{auto}", disabled=busy,
+                                  help="Runs at the time set in Admin, after you have logged in to Zerodha. "
+                                       "Anything unusual, such as a stock split, waits for your check.")
+            if hands_off != auto:
+                ml.set_auto(hands_off)
+                st.rerun()
+    with st.expander("Adding money"):
+        st.markdown(f"""
+Add any amount to Zerodha, on any day, or skip a month. There is nothing to enter here.
+
+- Each evening the update finds the new money, tells your phone and saves it in the ledger.
+- It is invested at the next monthly buying. To be included, have it in Zerodha by 3:30 pm on **{day(v['next_month_check'])}**.
+- While the strategy is in cash, new money is invested as soon as the market check passes.
+""")
+        if v["deposits"]:
+            st.markdown(table_html(pd.DataFrame(v["deposits"]), num_fmt={"amount": "{:+,.0f}"}), unsafe_allow_html=True)
     placed = ml.order_log()
     if placed:
         with st.expander(f"Real orders placed ({len(placed)})"):
@@ -259,7 +274,7 @@ def render(table_html, csv_download, view_path=None, now=None):
     if v is None:
         st.info("No results yet. Click **Update now** after 3:45 pm on a trading day.")
         return
-    if "targets" not in v:
+    if "deposits" not in v:
         st.info("Saved by an older version. Click **Update now**.")
         return
     if dt.date.fromisoformat(v["data_to"]) < latest_close(now):
@@ -270,7 +285,7 @@ def render(table_html, csv_download, view_path=None, now=None):
     gain = v["value"] - v["paid"]
     held = pd.DataFrame(v["holdings"])
     cards = [_metric("Portfolio value", rupees(v["value"]), f"Cash {rupees(v['cash'])}"),
-             _metric("Money put in", rupees(v["paid"]), f"{rupees(v['sip'])} added each month" if v["sip"] else "No instalment"),
+             _metric("Money put in", rupees(v["paid"]), f"Last added {rupees(v['deposits'][0]['amount'])}" if v["deposits"] else "Starting money"),
              _metric("Gain / loss", rupees(gain, True), f"{gain / v['paid'] * 100:+.1f}% of money put in",
                      "ov-pos" if gain > 0.5 else "ov-neg" if gain < -0.5 else "")]
     if v["benchmark"] is not None:

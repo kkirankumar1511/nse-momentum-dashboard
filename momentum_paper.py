@@ -153,28 +153,24 @@ def build(state, prices, add_day=None):
     return mk, exposure, idx
 
 
-def sip_plan(state) -> pd.Series:
-    """Monthly amount in force from each date. Changes never touch earlier months."""
-    plan = state.get("sip_plan") or [[str(state["start"]), float(state.get("sip", 0))]]
-    return pd.Series({pd.Timestamp(d): float(a) for d, a in plan}).sort_index()
+def deposits(state) -> pd.Series | None:
+    """Money added to (+) or taken out of (-) the real account, by the day it counts from."""
+    d = state.get("deposits") or {}
+    return pd.Series({pd.Timestamp(k): float(a) for k, a in d.items()}).sort_index() if d else None
 
 
-def set_sip(amount: float, today: dt.date | None = None) -> dt.date:
-    """Changes the monthly amount from tomorrow on. Returns the first day it applies."""
-    if not 0 <= amount <= 1e7:
-        raise ValueError("Amount must be between 0 and 1 crore.")
-    state = load_state()
-    first = (today or dt.date.today()) + dt.timedelta(days=1)
-    plan = [[str(d.date()), a] for d, a in sip_plan(state).items() if d.date() < first]
-    state["sip_plan"] = plan + [[str(first), float(amount)]]
-    save_state(state)
-    return first
+def month_check(day: dt.date) -> dt.date:
+    """Last trading day of the month that contains `day`: its close decides the monthly buying."""
+    end = (day.replace(day=1) + dt.timedelta(days=32)).replace(day=1) - dt.timedelta(days=1)
+    while end > day and not nse_holidays.is_trading_day(end):
+        end -= dt.timedelta(days=1)
+    return end
 
 
 def run(state, prices, start, capital, planned_for=None):
     mk, exposure, idx = build(state, prices, planned_for)
     e, trades, s = simulate(mk, str(start), str(mk.C.index[-1].date()), exposure=exposure,
-                            capital=capital, start_flat=True, sip=sip_plan(state),
+                            capital=capital, start_flat=True, deposits=deposits(state),
                             sip_topup=True, sell_fee=SELL_FEE, **RULES)
     return e, trades, s, mk, exposure, idx
 
@@ -265,15 +261,21 @@ def view(state, result, plan, orders, nxt, last, notes, bench=None, now=None) ->
         units = float(state["capital"]) / b.iloc[0] + (paid.diff().fillna(0.0) / b).cumsum()
         b = units * b
     check = week_check(nxt)
+    dep = state.get("deposits") or {}
+    bought = next_trading_day(nxt.replace(day=1) - dt.timedelta(days=1))   # this month's buying day
     return dict(
         run=(now or dt.datetime.now()).isoformat(timespec="seconds"), data_to=str(last.date()),
         next_open=str(nxt), next_check=str(check), next_check_trade=str(next_trading_day(check)),
         market_score=float(exposure.loc[last]), markets=markets, in_cash=not held,
-        capital=float(state["capital"]), sip=float(sip_plan(state).iloc[-1]),
-        instalment_due=pd.Timestamp(nxt) in s2["flows"], instalment=float(s2["flows"].get(pd.Timestamp(nxt), 0)),
+        capital=float(state["capital"]), new_money=float(dep.get(str(nxt), 0.0)),
+        waiting_money=max(0.0, sum(a for d, a in dep.items() if str(bought) < d <= str(nxt))) if held else 0.0,
+        deposits=[dict(date=d, amount=float(a)) for d, a in sorted(dep.items(), reverse=True)],
+        next_month_check=str(month_check(nxt)), base=value + float(s2["flows"].get(pd.Timestamp(nxt), 0.0)),
         targets={x: round(h["qty"]) for x, h in s2["holdings"].items()},
         ours=sorted({f["symbol"] for f in s2["fills"]}),
         stops={x: float(mk.F.at[last, x] - RULES["atr_trail"] * mk.atr.at[last, x]) for x in s2["holdings"]}, start=str(state["start"]),
+        prices={o["symbol"]: o["price"] for o in todo} | {h["symbol"]: h["price"] for h in held}
+        | {x: float(mk.F.at[last, x]) for x in s2["holdings"]},
         value=value, paid=float(paid.iloc[-1]), cash=float(s["cash"]),
         benchmark=float(b.iloc[-1]) if b is not None else None,
         holdings=sorted(held, key=lambda h: -h["value"]), orders=todo, picks=picks, qualify=len(r),
@@ -326,6 +328,11 @@ def update(kite, refetch=False, now=None, progress_cb=None):
         notes.append(f"Company filings were last read {age} days ago. The Saturday filings job should renew them.")
 
     nxt = next_trading_day(max(last.date(), day))
+    try:
+        import momentum_live
+        notes.append(momentum_live.find_new_money(state, nxt, now))
+    except Exception as e:   # the plan must still be worked out
+        notes.append(f"Could not check for new money today ({type(e).__name__}). It is checked again at the next update.")
     started = last.date() >= state["start"]
     result = None
     if started:
@@ -367,7 +374,7 @@ def report(state, result, plan, orders, nxt, last, notes) -> str:
     else:
         L.append(f"  Starts {state['start']} with Rs.{state['capital']:,.0f}, in cash")
     if pd.Timestamp(nxt) in plan[2]["flows"]:
-        L.append(f"  Monthly instalment of Rs.{plan[2]['flows'][pd.Timestamp(nxt)]:,.0f} is added on {nxt}")
+        L.append(f"  New money Rs.{plan[2]['flows'][pd.Timestamp(nxt)]:+,.0f} counts from {nxt}")
     L.append(f"  Orders due at the open on {nxt}: " + ("none" if not orders else ""))
     for f in orders:
         L.append(f"    {'BUY ' if f['qty'] > 0 else 'SELL'} {f['symbol']:<12} {abs(f['qty']):>6.0f} about Rs.{f['price']:,.1f}  ({f['reason']})")
@@ -388,14 +395,27 @@ def alert(v: dict) -> tuple[str, str] | None:
     elif v["data_to"] == str(week_check(dt.date.fromisoformat(v["data_to"]))):
         title = "Momentum 500: weekly market check"
         lines.append("Stay in cash." if v["in_cash"] else "Keep holding, nothing to do.")
-    elif v["instalment_due"]:
-        title = "Momentum 500: monthly instalment"
+    elif v["new_money"]:
+        title = "Momentum 500: " + ("new money found" if v["new_money"] > 0 else "money taken out")
+    elif v["next_open"] == v["next_month_check"]:
+        title = "Momentum 500: monthly buying is near"
     else:
         return None
     lines.append(f"Market score {v['market_score'] * 100:.0f}%: " + ", ".join(
         f"{m['name'].replace('NIFTY ', '').title()} {m['gap_pct']:+.1f}%" for m in v["markets"]))
-    if v["instalment_due"]:
-        lines.append(f"Add Rs.{v['instalment']:,.0f} on {day(v['next_open'])}.")
+    if v["new_money"] > 0:
+        lines.append(f"Rs.{v['new_money']:,.0f} new money found and saved in the ledger. " + (
+            "It is part of these orders." if v["orders"] and not v["waiting_money"] else
+            "It is invested when the market check passes." if v["in_cash"] else
+            f"It is invested after the close on {day(v['next_month_check'])}."))
+    elif v["new_money"] < 0:
+        lines.append(f"Rs.{-v['new_money']:,.0f} left the account; the plan is smaller now.")
+    if v["next_open"] == v["next_month_check"]:
+        lines.append(f"Adding money this month? Have it in Zerodha by 3:30 pm on {day(v['next_month_check'])}. Any amount works.")
+    if v["orders"]:
+        import momentum_live
+        if momentum_live.auto_on():
+            lines.append("These run by themselves in the morning once you have logged in to Zerodha.")
     return title, "\n".join(lines)
 
 

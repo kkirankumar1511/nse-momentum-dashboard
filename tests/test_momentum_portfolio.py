@@ -113,4 +113,18 @@ spent = sum(x["qty"] * x["price"] for x in ss["fills"])
 assert abs(ss["worth"].iloc[-1] - held - ss["cash"]) < 1e-9 and abs(1 + 19 * .5 - spent - ss["cash"]) < 1e-9
 assert ss["cash"] < 0.01 * ss["worth"].iloc[-1] and abs(ss["cagr"] - s0["cagr"]) < 1.5, (ss["cagr"], s0["cagr"])
 
+# 12. Deposits of any size on any date: all counted once, a weekend one on the next trading day.
+dep = pd.Series({pd.Timestamp("2020-06-20"): 0.3, pd.Timestamp("2020-09-15"): 1.1, pd.Timestamp("2021-03-10"): -0.2})
+ed, _, sd = mp.simulate(mk, "2020-06-01", "2021-12-31", positions=2, cost=0.0, deposits=dep, sip_topup=True)
+assert {str(k.date()): round(x, 9) for k, x in sd["flows"].items()} == {"2020-06-22": .3, "2020-09-15": 1.1, "2021-03-10": -.2}, sd["flows"]
+spent = sum(x["qty"] * x["price"] for x in sd["fills"])
+assert abs(1 + 1.2 - spent - sd["cash"]) < 1e-9 and abs(sd["cagr"] - s0["cagr"]) < 3, (sd["cagr"], s0["cagr"])
+bought = {f["date"] for f in sd["fills"] if f["date"] > pd.Timestamp("2020-09-01")}
+assert pd.Timestamp("2020-09-15") not in bought   # waits for the monthly selection
+as_dep = pd.Series(ss["flows"])     # the same money on the same days gives the same trades as the tested monthly amount
+twin = mp.simulate(mk, "2020-06-01", "2021-12-31", positions=2, cost=0.0, deposits=as_dep, sip_topup=True)[2]
+assert twin["fills"] == ss["fills"] and twin["cash"] == ss["cash"]
+same = mp.simulate(mk, "2020-06-01", "2021-12-31", positions=2, cost=0.0, deposits=None)[0]
+assert np.allclose(same, mp.simulate(mk, "2020-06-01", "2021-12-31", positions=2, cost=0.0)[0])
+
 print("all momentum_portfolio checks passed")

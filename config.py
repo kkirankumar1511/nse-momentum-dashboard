@@ -393,6 +393,8 @@ _STRATEGY_DEFAULTS = {
     # switched on its own page). The old strategy's scan, gap-down check and
     # Live Rebalance buttons then stand down, so the two never trade the same money.
     "momentum500_live_enabled": False,
+    # Its morning job places orders without a click (needs the setting above too).
+    "momentum500_auto_orders": False,
 
     # DP (Depository Participant) charge CDSL/your broker debits per scrip
     # per day you sell -- state_db.close_trade() auto-logs this as a

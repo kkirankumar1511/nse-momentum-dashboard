@@ -1199,6 +1199,7 @@ COLUMN_LABELS = {
     "weight_pct": "Weight", "stop_gap_pct": "Room to stop", "entry": "Bought at",
     "have": "You have", "target": "Strategy has", "filled": "Filled", "time": "Time",
     "momentum_500": "Momentum 500 update", "momentum_500_filings": "Momentum 500 filings",
+    "momentum_500_orders": "Momentum 500 orders",
     "ret_6m": "6m return", "ret_12m": "12m return", "below_high": "Below 52w high",
     "symbol": "Symbol", "tradingsymbol": "Symbol",
     "qty": "Qty", "quantity": "Qty",
@@ -6642,7 +6643,8 @@ def page_fundamentals():
 # ---------------------------------------------------------------------------
 
 JOB_TYPES = ["rebalance_scan", "gap_check", "fundamentals_refresh", "screen_run",
-            "backtest_run", "intraday_backtest_run", "momentum_500", "momentum_500_filings"]
+            "backtest_run", "intraday_backtest_run", "momentum_500", "momentum_500_orders",
+            "momentum_500_filings"]
 
 # job_runs.job_type -> scheduler.JOBS key, for the job types the scheduler
 # launches. screen_run/backtest_run/intraday_backtest_run have no entry --
@@ -6652,6 +6654,7 @@ _JOB_TYPE_TO_SCHEDULER_KEY = {
     "gap_check": "gap_check",
     "fundamentals_refresh": "fundamentals",
     "momentum_500": "momentum_500",
+    "momentum_500_orders": "momentum_500_orders",
     "momentum_500_filings": "momentum_500_filings",
 }
 
