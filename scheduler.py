@@ -40,6 +40,7 @@ SCHEDULE_KEY = "job_schedule"
 
 WEEKDAYS = (0, 1, 2, 3, 4)
 MONDAY = (0,)
+SATURDAY = (5,)
 
 
 @dataclass(frozen=True)
@@ -84,6 +85,14 @@ JOBS: dict[str, Job] = {
         "Exit-price correction", ("live_rebalance.py", "--correct-exit-prices"), "15:31",
         WEEKDAYS, "15:30", "23:59", "after the 15:30 close, once fills are final",
         description="Replaces today's approximate exit prices with Kite's real fill prices."),
+    "momentum_500": Job(
+        "Momentum 500 update", ("momentum_paper.py", "--scheduled"), "16:05", WEEKDAYS,
+        "15:45", "23:30", "after the close, once the day's final prices are out",
+        description="Works out the next orders for the NIFTY 500 strategy and alerts your phone. Places no orders."),
+    "momentum_500_filings": Job(
+        "Momentum 500 company filings", ("momentum_paper.py", "--filings"), "10:00", SATURDAY,
+        "00:00", "23:00", "Saturdays only; any time of day",
+        description="Re-reads company filings from NSE when they are about a month old. Takes about 20 minutes."),
 }
 
 

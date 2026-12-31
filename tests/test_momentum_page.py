@@ -1,0 +1,27 @@
+"""Wording and date checks for the Momentum 500 page. Run: python tests/test_momentum_page.py"""
+import datetime as dt
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import momentum_page as p
+import momentum_paper as mp
+
+assert [p.rupees(x) for x in (0, 999, 1000, 165170, 12345678, -4517)] == \
+    ["₹0", "₹999", "₹1,000", "₹1,65,170", "₹1,23,45,678", "−₹4,517"]
+assert p.rupees(500, True) == "+₹500"
+assert mp.week_check(dt.date(2027, 1, 1)) == dt.date(2027, 1, 1)    # Friday
+assert mp.week_check(dt.date(2027, 1, 4)) == dt.date(2027, 1, 8)
+base = dict(sip=20000, instalment_due=True, orders=[], instalment=20000, next_open="2027-01-01", next_check="2027-01-01",
+            next_check_trade="2027-01-04", in_cash=True, market_score=0.0)
+t = p.next_step(base)[1]
+assert "Stay in cash" in t and "₹20,000 on Fri 1 Jan" in t and "starts on Mon 4 Jan" in t, t
+sell, buy = dict(action="SELL"), dict(action="BUY")
+assert "Sell first" not in p.next_step({**base, "orders": [sell]})[1]
+assert "1 to sell and 2 to buy. Sell first" in p.next_step({**base, "orders": [sell, buy, buy]})[1]
+assert "Keep holding" in p.next_step({**base, "in_cash": False, "market_score": 1.0})[1]
+assert "only counts at the week" in p.next_step({**base, "market_score": .7})[1]
+assert p.latest_close(dt.datetime(2026, 12, 31, 15, 0)) == dt.date(2026, 12, 30)
+assert p.latest_close(dt.datetime(2026, 12, 31, 16, 0)) == dt.date(2026, 12, 31)
+assert p.load("no-such-file.json") is None
+print("all momentum_page checks passed")

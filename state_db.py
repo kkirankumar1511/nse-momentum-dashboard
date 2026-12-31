@@ -2221,6 +2221,40 @@ def close_trade(symbol: str, exit_price: float | None, exit_reason: str) -> None
         record_cash_flow(today, -dp_charge, f"DP charge -- {symbol} sold")
 
 
+def sell_part(symbol: str, qty: int, price: float, reason: str) -> None:
+    """Books a real sale of `qty` shares. Selling everything closes the position
+    and trade as usual; selling part of it writes a closed trades row for the
+    shares sold and leaves the rest open. No-ops if nothing is open."""
+    pos = get_open_positions().get(symbol)
+    if pos is None or qty <= 0:
+        return
+    if qty >= pos["qty"]:
+        close_trade(symbol, price, reason)
+        close_position(symbol, price)
+        return
+    today = dt.date.today()
+    conn = get_conn()
+    conn.execute("UPDATE positions SET qty = qty - ?, updated_at = datetime('now') WHERE id = ?",
+                 (qty, pos["id"]))
+    row = conn.execute("SELECT * FROM trades WHERE symbol = ? AND status = 'open' "
+                       "ORDER BY id DESC LIMIT 1", (symbol,)).fetchone()
+    if row is not None:
+        conn.execute("UPDATE trades SET qty = qty - ? WHERE id = ?", (qty, row["id"]))
+        sold = {k: row[k] for k in row.keys() if k != "id"}
+        sold.update(qty=qty, status="closed", exit_date=today.isoformat(), exit_price=price,
+                    exit_reason=reason, realized_pnl=(price - row["entry_price"]) * qty,
+                    realized_ret_pct=(price / row["entry_price"] - 1) * 100,
+                    holding_days=(today - dt.date.fromisoformat(row["entry_date"])).days)
+        conn.execute(f"INSERT INTO trades ({', '.join(sold)}) VALUES ({', '.join('?' * len(sold))})",
+                     tuple(sold.values()))
+    conn.commit()
+    conn.close()
+    import config
+    dp_charge = config.STRATEGY.get("dp_charge_per_scrip", 0.0)
+    if dp_charge > 0:
+        record_cash_flow(today.isoformat(), -dp_charge, f"DP charge -- {symbol} sold")
+
+
 def correct_trade_exit_price(symbol: str, exit_date: str, real_exit_price: float) -> int:
     """Overwrites exit_price (and recomputed realized_pnl/realized_ret_pct)
     on every trades row that closed for this symbol on this date -- see

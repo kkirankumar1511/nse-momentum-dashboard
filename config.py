@@ -389,6 +389,11 @@ _STRATEGY_DEFAULTS = {
     # dashboard's manual buttons call, so the two paths can't drift apart.
     "auto_execute_trades": False,
 
+    # True once real money follows the NIFTY 500 strategy (momentum_live.py,
+    # switched on its own page). The old strategy's scan, gap-down check and
+    # Live Rebalance buttons then stand down, so the two never trade the same money.
+    "momentum500_live_enabled": False,
+
     # DP (Depository Participant) charge CDSL/your broker debits per scrip
     # per day you sell -- state_db.close_trade() auto-logs this as a
     # cash_flows entry every real exit (any path: rebalance sell, gap-down

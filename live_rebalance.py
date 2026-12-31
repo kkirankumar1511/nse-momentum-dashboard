@@ -1320,6 +1320,11 @@ def main_gap_check():
         print(f"{dt.datetime.now():%d %b %Y %H:%M:%S} Skipping gap-check -- "
              f"NSE holiday or weekend.")
         return
+    if state_db.get_strategy_value("momentum500_live_enabled", False):
+        # Momentum 500 sells only after a CLOSE below the stop, at the next open.
+        print(f"{dt.datetime.now():%d %b %Y %H:%M:%S} Skipping gap-check -- "
+              f"real money follows Momentum 500.")
+        return
     os.makedirs("cache", exist_ok=True)
     log_lines = [f"\n{'=' * 60}\n{dt.datetime.now():%d %b %Y %H:%M:%S} (gap-down check)"
                 f"\n{'=' * 60}"]
@@ -1511,6 +1516,11 @@ def main():
             print(f"{dt.datetime.now():%d %b %Y %H:%M:%S} {line}")
     except Exception as e:
         print(f"{dt.datetime.now():%d %b %Y %H:%M:%S} Recurring-charge check failed: {e}")
+
+    if state_db.get_strategy_value("momentum500_live_enabled", False):
+        print(f"{dt.datetime.now():%d %b %Y %H:%M:%S} Skipping rebalance scan -- "
+              f"real money follows Momentum 500.")
+        return
 
     os.makedirs("cache", exist_ok=True)
     log_lines = [f"\n{'=' * 60}\n{dt.datetime.now():%d %b %Y %H:%M:%S}\n{'=' * 60}"]

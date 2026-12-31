@@ -1,0 +1,144 @@
+# NIFTY 500 momentum portfolio: spec and test plan
+
+Written 27 Dec 2026, before any result was seen. Branch `feature/n500-momentum`
+(local only). Research and paper trading first; the live F&O strategy is not
+touched.
+
+## Aim
+
+A 10-20 stock delivery portfolio of liquid, fundamentally sound NIFTY 500
+momentum stocks. Better return than the live F&O strategy after costs, without
+a deeper fall. It keeps the honesty fix of 7 Dec 2026: on any past day only
+stocks that were in the list on that day can be bought.
+
+## Data
+
+| Item | Source | Point in time? |
+|---|---|---|
+| Membership | NSE monthly NIFTY 500 constituent PDFs (from Jan 2014 to Mar 2022), then archived official CSVs per half-year; Apr 2024 and Oct 2024 rebuilt from NSE change notices | Yes. Rebuilt list matched 494 of 500 on the official June 2025 list |
+| Prices | Kite adjusted daily candles; delisted stocks from NSE bhavcopy | Yes |
+| Fundamentals | NSE XBRL annual filings with their filing date | Yes, from May 2019 only |
+
+## What institutions do (basis for the arms)
+
+- NSE Nifty500 Momentum 50 and Nifty200 Momentum 30: score = average z-score of
+  6-month and 12-month return divided by 1-year volatility; weight = free-float
+  market cap x score, capped at 5%; review in June and December; rank buffer
+  (enter in the top half of the target count, leave beyond 1.5x) to cut
+  turnover; drops the bottom 10% by turnover and stocks that hit circuits on
+  20% or more of days.
+- NSE Multicap Momentum Quality 50: adds ROE, debt/equity and EPS growth
+  variability.
+- Academic work on scaling exposure by volatility reports smaller crashes; the
+  gain after 2010 is smaller.
+
+Yardstick: Nifty500 Momentum 50, total return, by NSE: 2018 -10.7, 2019 +8.6,
+2020 +21.0, 2021 +78.9, 2022 -7.6, 2023 +47.7, 2024 +27.2, 2025 -7.6. Ten years
+to Feb 2026: 20.8% a year. Worst fall since 2005: -70%. A result far above this
+is a warning sign, not a success.
+
+## Rules under test
+
+Fixed: member of NIFTY 500 that day; 1 year of history; price >= Rs 20; 60-day
+median turnover >= Rs 10 crore; cost 0.20% per side; close-to-close, no
+leverage; idle cash earns nothing.
+
+| Part | Options |
+|---|---|
+| Score | E = existing live score; M = NSE 6m/12m risk-adjusted; MQ = M plus quality |
+| Fundamentals | off; score >= 50 (a stock with no score is not eligible, from Jun 2019) |
+| Positions | 10, 15, 20 |
+| Weights | equal; market cap x score, capped; inverse volatility |
+| Rebalance | weekly; monthly |
+| Keep a holding | until rank > 2 x positions, or it leaves the index, or closes below its 200-day average |
+| Weak market | none; sell all while NIFTY MIDCAP 150 < 100-day average |
+| Stop | none; 4 x ATR trailing |
+
+## Test order
+
+1. Rebuild the live baseline exactly, then build the new engine and check it
+   against a hand calculation.
+2. **Choose** on 2018-2022: one option at a time first, then combine only
+   options that helped on their own.
+3. **Check** at most 3 finalists on 2023-2026.
+4. **Final unseen test** on 2014-2017, once, price rules only (no fundamentals
+   exist). Nobody has tested anything on those years.
+5. Every number is the middle of 11 runs (full list and ten random 10% stock
+   removals).
+
+## Pass bar
+
+- Steps 2 and 3: CAGR above the live F&O strategy and drawdown no deeper
+  (live: 5.5 / -38.3 in 2018-21, 7.5 / -25.6 in 2022-26).
+- Step 4: beats the NIFTY 500 on CAGR, with a drawdown no more than 5 points
+  deeper.
+- Neighbouring settings must also work.
+- Otherwise: report as failed.
+
+Then paper trading. Production only after the user approves it.
+
+## Finalist rule (fixed 27 Dec 2026, after the single-option tests, before any combination was run)
+
+Grid on 2018-2022: weekly rebalance; positions 15 / 20; weights equal / mcap x score;
+protection none / weak exit / 4xATR stop / quality score (MQ) / fundamentals >= 50 /
+fundamentals + weak exit. Weekly, 15 positions and mcap x score each improved both return and
+drawdown alone; the others improved drawdown only. Median of 11 runs decides.
+
+1. Finalist A: highest CAGR with drawdown no deeper than 35%.
+2. Finalist B: highest CAGR / drawdown ratio (next best if it is the same as A).
+3. Finalist C: best CAGR / drawdown ratio among versions with the fundamentals filter
+   (the user asked for fundamentally solid stocks).
+
+Only these three are run on 2023-2026.
+
+## Sector test (rule fixed 31 Dec 2026, before running)
+
+Base: monthly picks, weekly weak check, 20 positions, mcap x score, fundamentals >= 65
+(user's choice). Sector score = 0-100 rank of the sector's median momentum score among
+NSE's industry groups on that day. Arms: minimum 25 / 50 / 65 / 75; minimum 50 / 65 for
+new buys only; 25% of the ranking; at most 5 or 4 holdings per sector.
+Accept only if, in both 2018-21 and 2022-26, one of CAGR / drawdown is better in at least
+8 of 11 paired runs and the median of the other is not worse by more than 1 point. 2014-17 is run without
+the fundamentals filter as a direction check. All these years are already used, so an
+accepted arm is a candidate for paper trading, not proof.
+
+## Trailing stop test (rule fixed 31 Dec 2026, before running)
+
+One arm only: 4 x ATR below the highest close since entry, checked at each close, on the
+sector-test base (fundamentals >= 65). Same accept rule as the sector test. A stopped stock
+can be bought again at the next monthly selection.
+
+## 52-week-high and all-time-high test (rule fixed 31 Dec 2026, before running)
+
+Base: fundamentals >= 65 with the 4 x ATR stop. New buys must be within 5 / 10 / 15% of the
+52-week high, or within 5 / 10 / 15% of the all-time high (price data starts in 2012); plus
+closeness to the 52-week high as 25% of the ranking. A stock near its all-time high is also near its
+52-week high, so "both" is the same as the all-time-high arm. Same accept rule as the sector test.
+
+## Two-index market score (rule fixed 31 Dec 2026, before running)
+
+Base: fundamentals >= 65, 4 x ATR stop, buys within 15% of the 52-week high, Midcap 150 check.
+Each index is "strong" when above its own 100-day average (no other length tried). Market score =
+weight of the strong indices; share invested = score. Arms: NIFTY 50 / Midcap 150 weights 30/70,
+50/50, 70/30; NIFTY 50 only; cash only when both are weak; cash when either is weak. Same accept rule.
+
+## Nifty Next 50 + Midcap 150 market score (rule fixed 31 Dec 2026, before running)
+
+Same test as the NIFTY 50 + Midcap 150 score, with Nifty Next 50 in place of NIFTY 50. Same
+100-day average and accept rule. Weights are Next 50 / Midcap 150.
+
+## SIP use and comparison with mutual funds (fixed 31 Dec 2026, before any result)
+
+- **Strategy side:** 30/70 rules unchanged. Fills at the next open, 0.20% cost per side, median of the 11 runs. No dividends are credited (fund NAVs include them), cash earns 0%.
+- **Instalment:** same amount on the first trading day of each month, for the strategy and for every fund. Funds are bought at that day's NAV, Direct plan, Growth option.
+- **Two ways to use an instalment:** (A) existing 25% drift rule only; (B) also top up kept holdings to their target. B is used unless it is worse than A in both 2018-21 and 2022-26.
+- **Funds compared:** every Direct Growth scheme in Flexi Cap, Multi Cap, Large & Mid Cap, Mid Cap, Small Cap, Focused, Value/Contra and ELSS that has NAVs over the whole window, including schemes closed later. Also momentum index funds and plain index funds. Category median and rank are the test; naming winners afterwards is hindsight.
+- **Measures:** SIP XIRR from Jan 2018, all rolling 3-year and 5-year SIPs (monthly starts), worst fall of the unit value, and XIRR after tax. Tax: 20% short term, 12.5% long term above Rs 1.25 lakh a year, plus 4% cess, today's rates for all years; the strategy pays each March, a fund pays only on the final sale.
+- **Beats funds** means: above the category median after tax, over the full window, in at least 5 of the 8 active categories, and in more than half of the rolling 5-year SIPs against the pooled median fund.
+- **Smallest workable amount:** whole shares at the price seen that day, plus Rs 16 per stock sold per day. Workable means within 1.5 points of the fractional-share XIRR.
+
+### Selection-day check for SIP (added 31 Dec 2026 after month-end 22.7% vs 17.9% ten days later was seen)
+
+Selection 0 / 5 / 10 / 15 trading days after month end at the same 0.20% cost. The planning number is the
+average of the four, not the best. "Split" = a quarter of the money in each, never moved between them.
+No day is chosen from this test.

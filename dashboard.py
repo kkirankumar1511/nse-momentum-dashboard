@@ -45,6 +45,8 @@ import intraday_db as idb
 import intraday_market as imkt
 import intraday_strategy as istrat
 import live_ticker
+import momentum_live
+import momentum_page
 import kite_client
 import live_rebalance as lr
 import notify
@@ -1193,6 +1195,11 @@ def _ov_metric_html(label: str, value: str, note: str | None = None,
 # ATR-based stops...) repeat across Overview, Live Rebalance, Positions &
 # Trade, Backtest, and Fundamentals.
 COLUMN_LABELS = {
+    # Momentum 500 page
+    "weight_pct": "Weight", "stop_gap_pct": "Room to stop", "entry": "Bought at",
+    "have": "You have", "target": "Strategy has", "filled": "Filled", "time": "Time",
+    "momentum_500": "Momentum 500 update", "momentum_500_filings": "Momentum 500 filings",
+    "ret_6m": "6m return", "ret_12m": "12m return", "below_high": "Below 52w high",
     "symbol": "Symbol", "tradingsymbol": "Symbol",
     "qty": "Qty", "quantity": "Qty",
     "avg_price": "Avg price", "average_price": "Avg price",
@@ -2446,7 +2453,7 @@ def _render_job_schedule_card() -> None:
             for key, job in scheduler.JOBS.items():
                 entry = sched[key]
                 c1, c2, c3, c4 = st.columns([3, 1.3, 0.9, 3])
-                days = "Mondays" if job.days == scheduler.MONDAY else "Mon–Fri"
+                days = {scheduler.MONDAY: "Mondays", scheduler.SATURDAY: "Saturdays"}.get(job.days, "Mon–Fri")
                 c1.markdown(f"{job.label}  \n<span style='font-size:0.8em;opacity:0.7'>"
                             f"{days} · allowed {job.earliest}–{job.latest}</span>",
                             unsafe_allow_html=True, help=f"{job.description} Bounds: {job.why_bounds}.")
@@ -3531,6 +3538,10 @@ def _with_day_item_status(result: dict) -> dict:
 
 
 def page_live_rebalance():
+    if momentum_live.enabled():
+        st.info("Real money now follows **Momentum 500**. The old strategy's scan and order buttons are off.")
+        st.page_link(page_momentum_500_p)
+        return
     auto_exec = bool(config.STRATEGY.get("auto_execute_trades", False))
     rebalance_job = get_background_job("rebalance_run")
     rebalance_running = rebalance_job is not None and not rebalance_job["done"]
@@ -6631,7 +6642,7 @@ def page_fundamentals():
 # ---------------------------------------------------------------------------
 
 JOB_TYPES = ["rebalance_scan", "gap_check", "fundamentals_refresh", "screen_run",
-            "backtest_run", "intraday_backtest_run"]
+            "backtest_run", "intraday_backtest_run", "momentum_500", "momentum_500_filings"]
 
 # job_runs.job_type -> scheduler.JOBS key, for the job types the scheduler
 # launches. screen_run/backtest_run/intraday_backtest_run have no entry --
@@ -6640,6 +6651,8 @@ _JOB_TYPE_TO_SCHEDULER_KEY = {
     "rebalance_scan": "rebalance",
     "gap_check": "gap_check",
     "fundamentals_refresh": "fundamentals",
+    "momentum_500": "momentum_500",
+    "momentum_500_filings": "momentum_500_filings",
 }
 
 
@@ -8706,6 +8719,10 @@ def page_guide():
                                subtitle="From ~200 F&O-eligible stocks down to a ranked shortlist."),
                unsafe_allow_html=True)
 
+    st.markdown(
+        '<div class="guide-card"><h4>New: Momentum 500</h4><p>This page explains the older F&amp;O strategy. '
+        'The NIFTY 500 strategy has its own page, <b>Momentum 500</b>, with its rules at the bottom.</p></div>',
+        unsafe_allow_html=True)
     st.markdown('<div class="guide-card"><h4>1. The universe</h4>'
                 f'<p>Every stock eligible for F&amp;O trading on NSE (fetched from NSE\'s own '
                 f'underlying-instruments list, refreshed weekly), filtered to only symbols '
@@ -9234,11 +9251,16 @@ def page_guide():
         'Admin, and this page reflects it the next time you open it.</div>', unsafe_allow_html=True)
 
 
+def page_momentum_500():
+    momentum_page.render(_ov_table_html, _ov_csv_download)
+
+
 # ---------------------------------------------------------------------------
 # Navigation
 # ---------------------------------------------------------------------------
 
 page_cockpit_p = st.Page(page_cockpit, title="Positional Dashboard", icon="🏠")
+page_momentum_500_p = st.Page(page_momentum_500, title="Momentum 500", icon="🚀")
 page_screener_p = st.Page(page_screener, title="Screener", icon="🔍")
 page_live_rebalance_p = st.Page(page_live_rebalance, title="Live Rebalance", icon="📡")
 page_positions_trade_p = st.Page(page_positions_trade, title="Positions & Trade", icon="💼")
@@ -9324,10 +9346,14 @@ with st.sidebar:
 
     st.markdown('<p class="ov-side-label">Trading</p>', unsafe_allow_html=True)
     st.page_link(page_intraday_dashboard_p)
+    _new_live = momentum_live.enabled()
+    st.page_link(page_momentum_500_p)
     st.page_link(page_cockpit_p)
-    st.page_link(page_live_rebalance_p)
+    if not _new_live:
+        st.page_link(page_live_rebalance_p)
     st.page_link(page_positions_trade_p)
-    st.page_link(page_screener_p)
+    if not _new_live:
+        st.page_link(page_screener_p)
     st.page_link(page_fundamentals_p)
     st.page_link(page_admin_p)
     st.page_link(page_ledger_p)
@@ -9337,11 +9363,20 @@ with st.sidebar:
     st.page_link(page_intraday_tradebook_p)
     st.page_link(page_intraday_logs_p)
     st.page_link(page_job_log_p)
-    st.page_link(page_rebalance_history_p)
+    if not _new_live:
+        st.page_link(page_rebalance_history_p)
 
     st.markdown('<p class="ov-side-label">Testing</p>', unsafe_allow_html=True)
-    st.page_link(page_backtest_p)
+    if not _new_live:
+        st.page_link(page_backtest_p)
     st.page_link(page_intraday_backtest_p)
+
+    if _new_live:
+        st.markdown('<p class="ov-side-label">Old strategy</p>', unsafe_allow_html=True)
+        st.page_link(page_live_rebalance_p)
+        st.page_link(page_screener_p)
+        st.page_link(page_rebalance_history_p)
+        st.page_link(page_backtest_p)
 
     # Streamlit gives the current page's link no stable DOM marker (just an
     # unstable emotion class with a faint default tint), so CSS alone can't
@@ -9428,17 +9463,19 @@ _logo_html = (f'<img src="{_logo_uri}" class="ov-topbar-logo" alt="KK Trading Sy
 # via absolute positioning against this container (position:relative on
 # .st-key-ov-topbar) -- it can't overlap or squeeze anything else because
 # it no longer participates in anyone else's layout math.
+_top_chips = momentum_page.top_chips() if momentum_live.enabled() else (
+    f'{_pending_chip}'
+    f'<span class="ov-chip ov-chip-accent">{_scan_chip_g}</span>'
+    f'<span class="ov-chip ov-chip-success">Slots {_open_slots}/'
+    f'{config.STRATEGY["max_positions"]}</span>'
+    f'<span class="ov-chip ov-chip-accent">F&amp;O universe: {len(config.UNIVERSE_RAW)} stocks'
+    f'{skipped_note} · {dt.date.today():%d %b %Y}</span>')
 with st.container(key="ov-topbar"):
     st.markdown(
         '<div class="ov-header" style="margin-bottom:0;">'
         f'{_logo_html}'
         '<div class="ov-chips">'
-        f'{_pending_chip}'
-        f'<span class="ov-chip ov-chip-accent">{_scan_chip_g}</span>'
-        f'<span class="ov-chip ov-chip-success">Slots {_open_slots}/'
-        f'{config.STRATEGY["max_positions"]}</span>'
-        f'<span class="ov-chip ov-chip-accent">F&amp;O universe: {len(config.UNIVERSE_RAW)} stocks'
-        f'{skipped_note} · {dt.date.today():%d %b %Y}</span>'
+        f'{_top_chips}'
         '</div></div>', unsafe_allow_html=True)
     _sync_icon_uri = _asset_data_uri("synch.png")
     if _sync_icon_uri:
@@ -9458,7 +9495,7 @@ with st.container(key="ov-topbar"):
     if st.button("Sync", key="ov_sync"):
         st.rerun()
 
-nav = st.navigation([page_cockpit_p, page_live_rebalance_p, page_positions_trade_p,
+nav = st.navigation([page_momentum_500_p, page_cockpit_p, page_live_rebalance_p, page_positions_trade_p,
                     page_screener_p, page_fundamentals_p, page_tradebook_p,
                     page_job_log_p, page_rebalance_history_p, page_backtest_p,
                     page_admin_p, page_ledger_p, page_guide_p,
