@@ -292,7 +292,7 @@ def save_view(v: dict) -> None:
     os.replace(tmp, _path("view.json"))
 
 
-def update(kite, refetch=False, now=None, progress_cb=None, need_today=False):
+def update(kite, refetch=False, now=None, progress_cb=None):
     now = now or dt.datetime.now()
     state, notes = load_state(), []
     day = now.date() if now.time() >= CLOSE_READY else now.date() - dt.timedelta(days=1)
@@ -309,7 +309,8 @@ def update(kite, refetch=False, now=None, progress_cb=None, need_today=False):
         notes.append(f"No prices for: {', '.join(missing)}")
     last = prices["NIFTY MIDCAP 150"].index
     last = last[last.dayofweek < 5][-1]
-    if need_today and last.date() != day:
+    # A missing earlier day was a holiday; a missing today means the prices are not out yet.
+    if day == now.date() and nse_holidays.is_trading_day(day) and last.date() != day:
         raise NotReady(f"Prices for {day} are not out yet (latest {last.date()}).")
     stale = [s for s, d in prices.items() if d.index[-1] < last]
     if len(stale) > 25:
@@ -324,7 +325,7 @@ def update(kite, refetch=False, now=None, progress_cb=None, need_today=False):
     if age > 35:
         notes.append(f"Company filings were last read {age} days ago. The Saturday filings job should renew them.")
 
-    nxt = next_trading_day(last.date())
+    nxt = next_trading_day(max(last.date(), day))
     started = last.date() >= state["start"]
     result = None
     if started:
@@ -415,7 +416,7 @@ def scheduled_job(tries=4, wait=600):
     with state_db.job_run("momentum_500", "scheduled") as jr:
         for i in range(tries):
             try:
-                out = update(kite_client.get_kite(), need_today=True)
+                out = update(kite_client.get_kite())
                 break
             except (NotReady, requests.RequestException) as e:
                 print(f"Try {i + 1} of {tries}: {e}", flush=True)

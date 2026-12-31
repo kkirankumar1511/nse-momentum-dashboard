@@ -24,4 +24,18 @@ assert "only counts at the week" in p.next_step({**base, "market_score": .7})[1]
 assert p.latest_close(dt.datetime(2026, 12, 31, 15, 0)) == dt.date(2026, 12, 30)
 assert p.latest_close(dt.datetime(2026, 12, 31, 16, 0)) == dt.date(2026, 12, 31)
 assert p.load("no-such-file.json") is None
+# Fixed holidays are closed even when NSE has not published the year; the list is asked for again.
+import json
+import tempfile
+import nse_holidays as nh
+nh.CACHE_PATH = os.path.join(tempfile.mkdtemp(), "h.json")
+this = dt.date.today().year
+json.dump({"dates": [f"{this - 1}-03-03"]}, open(nh.CACHE_PATH, "w"))
+os.utime(nh.CACHE_PATH, (dt.datetime.now().timestamp() - 86400,) * 2)
+nh.fetch_holidays_live = lambda: [f"{this}-03-04"]
+assert nh.get_holidays(verbose=False) == {f"{this - 1}-03-03", f"{this}-03-04"}
+nh.fetch_holidays_live = lambda: 1 / 0       # now fresh: must not ask again
+assert f"{this}-03-04" in nh.get_holidays(verbose=False)
+assert not nh.is_trading_day(dt.date(2027, 1, 26)) and nh.is_trading_day(dt.date(2027, 1, 27))
+assert mp.next_trading_day(dt.date(2027, 1, 25)) == dt.date(2027, 1, 27)
 print("all momentum_page checks passed")

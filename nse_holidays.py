@@ -29,6 +29,10 @@ CACHE_MAX_AGE_DAYS = 30  # NSE publishes the year's list once; no need to
                         # re-fetch often, unlike the F&O universe which
                         # actually changes twice a year.
 
+# NSE is closed on these dates every year. Needed around New Year, when NSE's
+# API still lists only the old year (seen 31 Dec 2026).
+FIXED_CLOSED = {"01-26", "05-01", "08-15", "10-02", "12-25"}
+
 NSE_HOME = "https://www.nseindia.com"
 NSE_API = "https://www.nseindia.com/api/holiday-master?type=trading"
 SEGMENT = "CM"  # Capital Market -- the equity/cash segment this app trades.
@@ -79,12 +83,17 @@ def _cache_age_days() -> float:
 def get_holidays(force_refresh: bool = False, verbose: bool = True) -> set[str]:
     """ISO date strings (YYYY-MM-DD) NSE's equity segment is closed on,
     preferring cache, then live API, then bundled fallback."""
-    if not force_refresh and _cache_age_days() < CACHE_MAX_AGE_DAYS:
+    known: list[str] = []
+    if os.path.exists(CACHE_PATH):
         with open(CACHE_PATH) as f:
-            return set(json.load(f)["dates"])
+            known = json.load(f)["dates"]
+        # A list without this year's dates is asked for again twice a day.
+        has_year = any(d.startswith(str(dt.date.today().year)) for d in known)
+        if not force_refresh and _cache_age_days() < (CACHE_MAX_AGE_DAYS if has_year else 0.5):
+            return set(known)
 
     try:
-        dates = fetch_holidays_live()
+        dates = sorted(set(known) | set(fetch_holidays_live()))   # keep past years
         os.makedirs(os.path.dirname(CACHE_PATH), exist_ok=True)
         with open(CACHE_PATH, "w") as f:
             json.dump({"fetched": dt.datetime.now().isoformat(),
@@ -109,7 +118,7 @@ def get_holidays(force_refresh: bool = False, verbose: bool = True) -> set[str]:
 
 
 def is_trading_holiday(date: dt.date) -> bool:
-    return date.isoformat() in get_holidays(verbose=False)
+    return f"{date:%m-%d}" in FIXED_CLOSED or date.isoformat() in get_holidays(verbose=False)
 
 
 def is_trading_day(date: dt.date) -> bool:
