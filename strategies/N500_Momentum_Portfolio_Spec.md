@@ -149,3 +149,44 @@ No day is chosen from this test.
 - **Added money:** any amount, any day. Each evening, cash in Zerodha that the strategy's own orders do not explain (Rs 500 or more) counts as added from the next trading day. It is invested at the next monthly selection, or at the entry after a cash period. This is the rule the instalment backtest used; investing on arrival was not tested.
 - **Money taken out:** counted after it is missing for 3 evenings, because sale money can arrive a day late.
 - **Spare cash** goes to the cash fund, except on days before possible buying, because units bought today cannot pay for buys tomorrow.
+
+## Top-down test: monthly and weekly (rule fixed 31 Dec 2026, before running)
+
+Base: the live 30/70 rules with fills at the next open. Only finished months and weeks are used. Averages are fixed at
+10 months and 20 weeks, no other length tried. Sector = equal-weight index of the NIFTY 500 members of each NSE industry
+group on that day (5 or more members, otherwise no filter).
+
+| Level | Arms |
+|---|---|
+| Market | T1 monthly trend (index above its 10-month average) replaces the 100-day check; T2 both needed; T3 half weight each |
+| Sector, new buys only | S1 sector above its 10-month average; S2 sector stronger than the market (ratio above its 20-week average); S3 both |
+| Sector weight, as funds do | S4 no exclusion; size x 1.5 for the strongest third of sectors by 6m/12m return, x 0.5 for the weakest third |
+| Stock, new buys only | K1 month close above 10-month average; K2 week close above a rising 20-week average; K3 both |
+| Full stack | F1 = T2 + S3 + K3; F2 = T3 + S4 + K3 |
+
+Accept only if (a) in both 2018-21 and 2022-26 one of CAGR / drawdown is better in at least 8 of 11 paired runs and the
+median of the other is not worse by more than 1 point, (b) 2014-17 without fundamentals is not worse on both, and (c) it
+still holds when the monthly selection is made 10 trading days later. About 60 versions were tried on these years
+already, so an accepted arm is a candidate for paper trading only.
+
+### Result: no arm passed (31 Dec 2026)
+Market T1 10-month average replaces 100-day, T2 both, T3 half each. Sector (new buys) S1 above 10-month average, S2 stronger than market
+over 20 weeks, S3 both; S4 size x1.5 / x0.5 by sector strength. Stock (new buys) K1 above 10-month, K2 above rising 20-week, K3 both.
+F1 = T2+S3+K3, F2 = T3+S4+K3. Median of 11 runs, CAGR / drawdown.
+| | 2018-21 | 2022-26 | 2014-17 (no fund filter) |
+|---|---|---|---|
+| base | 16.5/-13.5 | 20.4/-14.1 | 19.9/-21.6 |
+| T1 | 8.9/-25.6 | 13.3/-18.4 | 19.0/-19.2 |
+| T2 | 9.8/-22.4 | 14.8/-18.4 | 18.7/-21.8 |
+| T3 | 12.8/-16.3 | 17.5/-14.0 | 18.8/-19.8 |
+| S1 | 16.9/-11.3 | 18.8/-14.1 | 18.5/-21.5 |
+| S2 | 15.1/-10.7 | 18.8/-17.8 | 19.6/-20.4 |
+| S3 | 17.2/-10.3 | 15.8/-17.5 | 18.5/-22.0 |
+| S4 | 15.3/-12.3 | 20.2/-14.5 | 18.5/-23.2 |
+| K1 | 17.3/-12.6 | 20.2/-14.1 | 19.1/-21.7 |
+| K2 | 17.1/-12.7 | 20.1/-14.1 | 20.0/-20.8 |
+| K3 | 17.4/-12.3 | 19.9/-14.1 | 19.6/-21.1 |
+| F1 | 10.9/-18.8 | 11.9/-22.8 | 18.8/-19.9 |
+| F2 | 12.7/-14.9 | 16.5/-14.6 | 17.6/-21.6 |
+Why: 99% / 98% of the base's buys already pass the monthly / weekly stock check; monthly market checks react late. Look-ahead check: 0
+differences. The 10-days-later step was skipped because no arm passed step (a). Do not retest these ideas.
