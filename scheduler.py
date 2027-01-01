@@ -86,14 +86,20 @@ JOBS: dict[str, Job] = {
         WEEKDAYS, "15:30", "23:59", "after the 15:30 close, once fills are final",
         description="Replaces today's approximate exit prices with Kite's real fill prices."),
     "momentum_500": Job(
-        "Momentum 500 update", ("momentum_paper.py", "--scheduled"), "16:05", WEEKDAYS,
+        "Momentum 500 + Breakout update", ("momentum_paper.py", "--scheduled"), "16:05", WEEKDAYS,
         "15:45", "23:30", "after the close, once the day's final prices are out",
-        description="Works out the next orders for the NIFTY 500 strategy and alerts your phone. Places no orders."),
+        description="Works out the next orders for both strategies and alerts your phone. Places no orders."),
     "momentum_500_orders": Job(
         "Momentum 500 orders", ("momentum_live.py", "--auto"), "09:17", WEEKDAYS,
         "09:15", "14:30", "soon after the 9:15 open, where the backtest trades",
         catch_up_until="14:45",
         description="Places the strategy's REAL orders, only if automatic orders are on in Momentum 500 > Settings. "
+                    "Waits for the day's Zerodha login until 3 pm."),
+    "breakout_orders": Job(
+        "Breakout orders", ("momentum_live.py", "--auto", "breakout"), "09:20", WEEKDAYS,
+        "09:15", "14:30", "soon after the 9:15 open, where the backtest trades",
+        catch_up_until="14:45",
+        description="Places Breakout's REAL orders, only if Breakout and its automatic orders are on. "
                     "Waits for the day's Zerodha login until 3 pm."),
     "momentum_500_filings": Job(
         "Momentum 500 company filings", ("momentum_paper.py", "--filings"), "10:00", SATURDAY,

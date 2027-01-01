@@ -262,12 +262,14 @@ def view(state, result, plan, orders, nxt, last, notes, bench=None, now=None) ->
         b = units * b
     check = week_check(nxt)
     dep = state.get("deposits") or {}
+    moved = round(sum(m["moved"] * (-1 if m["to"] == "breakout" else 1)
+                      for m in state.get("moves_done", []) if m["date"] == str(nxt)), 2)
     bought = next_trading_day(nxt.replace(day=1) - dt.timedelta(days=1))   # this month's buying day
     return dict(
         run=(now or dt.datetime.now()).isoformat(timespec="seconds"), data_to=str(last.date()),
         next_open=str(nxt), next_check=str(check), next_check_trade=str(next_trading_day(check)),
         market_score=float(exposure.loc[last]), markets=markets, in_cash=not held,
-        capital=float(state["capital"]), new_money=float(dep.get(str(nxt), 0.0)),
+        capital=float(state["capital"]), new_money=round(float(dep.get(str(nxt), 0.0)) - moved, 2), moved=moved,
         waiting_money=max(0.0, sum(a for d, a in dep.items() if str(bought) < d <= str(nxt))) if held else 0.0,
         deposits=[dict(date=d, amount=float(a)) for d, a in sorted(dep.items(), reverse=True)],
         next_month_check=str(month_check(nxt)), base=value + float(s2["flows"].get(pd.Timestamp(nxt), 0.0)),
@@ -302,7 +304,10 @@ def update(kite, refetch=False, now=None, progress_cb=None):
     notes.append(refresh_members(state, day))
     members = state["members"][max(state["members"])]
     held = set(state.get("held", []))
-    prices, missing = fetch_prices(kite, sorted(set(members) | held) + list(INDEX_WEIGHTS) + [BENCHMARK], day,
+    import breakout_paper
+    import momentum_live
+    prices, missing = fetch_prices(kite, sorted(set(members) | held | breakout_paper.symbols_needed())
+                                   + list(INDEX_WEIGHTS) + [BENCHMARK], day,
                                    progress_cb)
     bench = prices.pop(BENCHMARK, None)
     if len(missing) > 10 or any(n in missing for n in INDEX_WEIGHTS) or held & set(missing):
@@ -329,8 +334,8 @@ def update(kite, refetch=False, now=None, progress_cb=None):
 
     nxt = next_trading_day(max(last.date(), day))
     try:
-        import momentum_live
         notes.append(momentum_live.find_new_money(state, nxt, now))
+        notes += momentum_live.apply_moves(state, nxt, now)
     except Exception as e:   # the plan must still be worked out
         notes.append(f"Could not check for new money today ({type(e).__name__}). It is checked again at the next update.")
     started = last.date() >= state["start"]
@@ -349,7 +354,14 @@ def update(kite, refetch=False, now=None, progress_cb=None):
         f.write(json.dumps(dict(run=str(now), data_to=str(last.date()), fills=state.get("fills", []),
                                 value=float(result[2]["worth"].iloc[-1]) if result else state["capital"])) + "\n")
     notes = [n for n in notes if n]
-    save_view(view(state, result, plan, orders, nxt, last, notes, bench["close"] if bench is not None else None, now))
+    bench = bench["close"] if bench is not None else None
+    save_view(view(state, result, plan, orders, nxt, last, notes, bench, now))
+    state["breakout_error"] = None
+    try:    # a problem here must never stop Momentum 500
+        breakout_paper.evening(state, prices, last, nxt, kite, momentum_live.enabled(momentum_live.BRK), bench, now, progress_cb)
+    except Exception as e:
+        state["breakout_error"] = f"{type(e).__name__}: {e}"
+        print(f"Breakout update failed: {state['breakout_error']}", flush=True)
     return state, result, plan, orders, nxt, last, notes
 
 
@@ -410,6 +422,8 @@ def alert(v: dict) -> tuple[str, str] | None:
             f"It is invested after the close on {day(v['next_month_check'])}."))
     elif v["new_money"] < 0:
         lines.append(f"Rs.{-v['new_money']:,.0f} left the account; the plan is smaller now.")
+    if v.get("moved"):
+        lines.append(f"Rs.{abs(v['moved']):,.0f} was moved {'from' if v['moved'] > 0 else 'to'} Breakout.")
     if v["next_open"] == v["next_month_check"]:
         lines.append(f"Adding money this month? Have it in Zerodha by 3:30 pm on {day(v['next_month_check'])}. Any amount works.")
     if v["orders"]:
@@ -450,8 +464,19 @@ def scheduled_job(tries=4, wait=600):
         with open(_path("view.json"), encoding="utf-8") as f:
             v = json.load(f)
         jr["summary"] = f"{len(v['orders'])} orders for {v['next_open']}, market score {v['market_score'] * 100:.0f}%"
-        a = alert(v)
-        if a:
+        import breakout_paper
+        import momentum_live
+        told, brk = [alert(v)], momentum_live.BRK
+        if out[0]["breakout_error"]:
+            jr["summary"] += "; Breakout update FAILED"
+            if momentum_live.enabled(brk):
+                told.append(("Breakout: update failed", out[0]["breakout_error"][:300]))
+        else:
+            b = momentum_live._view(brk)
+            jr["summary"] += f"; Breakout {len(b['orders'])} orders, {len(b['signals'])} signals"
+            if momentum_live.enabled(brk):
+                told.append(breakout_paper.alert(b, momentum_live.auto_on(brk)))
+        for a in filter(None, told):
             try:
                 push(*a)
             except Exception as e:   # results are saved; a failed alert must not fail the run

@@ -7,7 +7,6 @@ from __future__ import annotations
 import datetime as dt
 import html
 import json
-import os
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -84,7 +83,7 @@ def top_chips() -> str:
     n = len(v["orders"])
     due = (f'<span class="ov-chip ov-chip-danger">{n} orders for {day(v["next_open"])}</span>' if n else
            '<span class="ov-chip ov-chip-success">No orders due</span>')
-    return (f'{due}<span class="ov-chip ov-chip-accent">Prices to {day(v["data_to"])}</span>'
+    return (f'<span class="ov-chip ov-chip-muted">Momentum 500</span>{due}<span class="ov-chip ov-chip-accent">Prices to {day(v["data_to"])}</span>'
             f'<span class="ov-chip ov-chip-success">Stocks {len(v["holdings"])}/{mp.RULES["positions"]}</span>'
             f'<span class="ov-chip ov-chip-muted">Market score {v["market_score"] * 100:.0f}%</span>')
 
@@ -119,9 +118,10 @@ def _job_status(key=JOB, err="n500_error", fail="Update failed, so the last save
             st.progress(frac, text=f"{stage}. You can switch pages; it keeps running.")
             return
         st.session_state[err] = str(j["error"]) if j["error"] else None
-        if key == ORDERS_JOB:
-            st.session_state["n500_result"] = j["result"]
-            st.session_state.pop("n500_proposal", None)
+        if key.endswith("_orders"):
+            k = key.removesuffix("_orders")
+            st.session_state[f"{k}_result"] = j["result"]
+            st.session_state.pop(f"{k}_proposal", None)
         clear_background_job(key)
         st.rerun()
 
@@ -134,19 +134,103 @@ ORDER_FMT = {"qty": "{:.0f}", "have": "{:.0f}", "target": "{:.0f}", "price": "�
 SIDE = {"action": {"BUY": "ov-badge-green", "SELL": "ov-badge-red"}}
 
 
-def _place_orders(v, rows, sell_others, progress_cb=None):
-    return ml.execute(v, rows, sell_others, progress_cb)
+def _place_orders(v, rows, sell_others, s, progress_cb=None):
+    return ml.execute(v, rows, sell_others, progress_cb, st=s)
 
 
-def _real_account(v, table_html, csv_download, now):
+def switches(s: ml.Strategy, k: str, busy=False) -> None:
+    """Real orders on/off and automatic orders on/off for one strategy. k keeps widget names apart."""
+    on, auto = ml.enabled(s), ml.auto_on(s)
+    want = st.toggle(f"Use {s.name} with real money", value=on, key=f"{k}_live_{on}", disabled=busy)
+    if want != on:
+        st.warning(f"{s.name} can then place real orders. You approve each batch, unless automatic orders are on." if want else
+                   f"{s.name} stops placing orders. Its stocks stay in your account and nobody sells them for you.")
+        if st.button("Confirm", key=f"{k}_live_confirm"):
+            try:
+                ml.set_enabled(want, s)
+                st.rerun()
+            except ValueError as e:
+                st.error(str(e))
+    hands_off = st.toggle("Place orders automatically each morning", value=auto, key=f"{k}_auto_{auto}_{on}", disabled=busy or not on,
+                          help="Runs at the time set in Admin, after you have logged in to Zerodha. "
+                               "Anything unusual, such as a stock split, waits for your check.")
+    if on and hands_off != auto:
+        ml.set_auto(hands_off, s)
+        st.rerun()
+
+
+def money(k: str, table_html) -> None:
+    """Money of both strategies, where new money goes, and moving money between them."""
+    m, b = load(), load(ml.BRK.path("view.json"))
+    def row(name, v):
+        if not v:
+            return dict(strategy=name, money_put_in=0.0, worth_now=0.0, in_cash=0.0)
+        late = v["base"] - v["value"]      # money found or moved this evening, counted from the next trading day
+        return dict(strategy=name, money_put_in=v["paid"] + late, worth_now=v["base"], in_cash=v["cash"] + late)
+    st.markdown(table_html(pd.DataFrame([row("Momentum 500", m), row("Breakout", b)]), sym_cols=["strategy"],
+                           num_fmt={c: "₹{:,.0f}" for c in ("money_put_in", "worth_now", "in_cash")}), unsafe_allow_html=True)
+    st.markdown("""
+**Adding money or a SIP.** Add any amount to Zerodha, on any day. The evening update finds it and saves it in the ledger.
+
+- **Momentum 500** invests it at the next monthly buying, or once the market check passes if it is in cash.
+- **Breakout** keeps it as cash for the next breakouts. Each new stock gets 10% of Breakout's total, so later buys get bigger. Stocks already held are not topped up.
+- **Taking money out:** it comes out of Momentum 500. To take it from Breakout, move it to Momentum 500 first.
+""")
+    on = ml.enabled(ml.BRK)
+    share = int(ml.state_db.get_strategy_value(ml.SHARE, 0) or 0)
+    a, c = st.columns([3, 1], vertical_alignment="bottom")
+    new = a.number_input("Share of new money that goes to Breakout (%)", 0, 100, share, 5, key=f"{k}_share", disabled=not on,
+                         help="The rest goes to Momentum 500. Works while Breakout is switched on.")
+    if c.button("Save share", key=f"{k}_share_save", disabled=not on or new == share):
+        ml.state_db.update_strategy_config({ml.SHARE: int(new)})
+        st.rerun()
+    if not on:
+        st.caption("Breakout is switched off, so all new money goes to Momentum 500.")
+    try:
+        state = mp.load_state()
+    except FileNotFoundError:
+        state = {}
+    with st.form(f"{k}_move"):
+        x, y, z = st.columns([2, 2, 1], vertical_alignment="bottom")
+        way = x.selectbox("Move money", ["Momentum 500 → Breakout", "Breakout → Momentum 500"], key=f"{k}_way")
+        amount = y.number_input("Amount (₹)", min_value=0.0, step=1000.0, format="%.0f", key=f"{k}_amount")
+        go_ = z.form_submit_button("Move")
+    if go_ and amount > 0:
+        to = ml.BRK if way.endswith("Breakout") else ml.M500
+        try:
+            free = ml.money_for(ml.M500 if to is ml.BRK else ml.BRK) - sum(
+                p["amount"] for p in ml.planned_moves(state) if (p["to"] == "breakout") == (to is ml.BRK))
+        except Exception as e:
+            st.error(f"Could not read your Zerodha account: {e}")
+        else:
+            if amount > free:
+                st.error(f"Only {rupees(max(free, 0))} is free to move. Money in stocks cannot move.")
+            else:
+                ml.plan_move(to, amount, state)
+                st.rerun()
+    todo = ml.planned_moves(state)
+    if todo:
+        st.info("Planned for the next evening update: " + "; ".join(
+            f"{rupees(p['amount'])} to {'Breakout' if p['to'] == 'breakout' else 'Momentum 500'}" for p in todo) + ".")
+        if st.button("Cancel planned moves", key=f"{k}_cancel"):
+            ml.cancel_moves()
+            st.rerun()
+    if state.get("moves_done"):
+        st.caption("Moved earlier: " + "; ".join(
+            f"{day(p['date'])} {rupees(p['moved'])} to {'Breakout' if p['to'] == 'breakout' else 'Momentum 500'}"
+            for p in state["moves_done"][::-1][:10]))
+
+
+def _real_account(v, table_html, csv_download, now, s: ml.Strategy = ml.M500, k="n500"):
     """Compare the real account with the strategy and, when switched on, place approved orders."""
-    on = ml.enabled()
-    auto = ml.auto_on()
+    on = ml.enabled(s)
+    auto = ml.auto_on(s)
+    ORDERS_JOB = f"{k}_orders"
     _title("Your real account", ("Automatic orders are ON" if auto else "Real orders are ON, you approve each batch") if on else "Real orders are off", "var(--ov-red)" if on else "var(--ov-border)")
-    _job_status(ORDERS_JOB, "n500_order_error", "Orders stopped.")
+    _job_status(ORDERS_JOB, f"{k}_order_error", "Orders stopped.")
     job = get_background_job(ORDERS_JOB)
     busy = job is not None and not job["done"]
-    res = st.session_state.get("n500_result")
+    res = st.session_state.get(f"{k}_result")
     if res is not None and not busy:
         bad = [r for r in res if r["status"] not in ("COMPLETE", "PLACED", "REMOVED")]
         text = f"{len(res) - len(bad)} of {len(res)} steps done." + (" Check the rest in Zerodha, then compare again." if bad else "")
@@ -156,18 +240,18 @@ def _real_account(v, table_html, csv_download, now):
                                sym_cols=["symbol"], num_fmt={"qty": "{:.0f}", "filled": "{:.0f}", "price": "₹{:,.2f}"}),
                     unsafe_allow_html=True)
     a, b = st.columns([1, 2], vertical_alignment="bottom")
-    others = b.checkbox("Also sell the stocks that are not part of this strategy", key="n500_others", disabled=busy)
-    if a.button("Compare with my account", key="n500_compare", disabled=busy):
-        st.session_state["n500_result"] = None
-        st.session_state["n500_order_error"] = None
+    others = s is ml.M500 and b.checkbox("Also sell the stocks that are not part of either strategy", key=f"{k}_others", disabled=busy)
+    if a.button("Compare with my account", key=f"{k}_compare", disabled=busy):
+        st.session_state[f"{k}_result"] = None
+        st.session_state[f"{k}_order_error"] = None
         try:
-            st.session_state["n500_proposal"] = {**ml.proposal(v, others), "sell_others": others, "run": v["run"]}
+            st.session_state[f"{k}_proposal"] = {**ml.proposal(v, others, st=s), "sell_others": others, "run": v["run"]}
         except Exception as e:
-            st.session_state.pop("n500_proposal", None)
+            st.session_state.pop(f"{k}_proposal", None)
             st.error(f"Could not read your Zerodha account: {e}")
-    p = st.session_state.get("n500_proposal")
+    p = st.session_state.get(f"{k}_proposal")
     if p and (p["run"] != v["run"] or p["sell_others"] != others):
-        st.session_state.pop("n500_proposal", None)   # looked at older orders or another choice
+        st.session_state.pop(f"{k}_proposal", None)   # looked at older orders or another choice
         p = None
     if p:
         if p["others"] and not others:
@@ -182,22 +266,22 @@ def _real_account(v, table_html, csv_download, now):
         else:
             st.markdown(table_html(rows[["action", "symbol", "qty", "have", "target", "price", "amount", "reason", "note"]],
                                    sym_cols=["symbol"], badges=SIDE, num_fmt=ORDER_FMT), unsafe_allow_html=True)
-            csv_download(rows, "n500_real_orders")
+            csv_download(rows, f"{k}_real_orders")
         live = [r for r in p["rows"] if r["qty"]]
         buys, sells = (sum(r["amount"] for r in live if r["action"] == s) for s in ("BUY", "SELL"))
         st.caption(f"Sell {rupees(sells)}, buy {rupees(buys)}. Cash and cash fund: {rupees(p['cash'])}.")
-        stop = ml.blockers(v, now)
+        stop = ml.blockers(v, now, s)
         if live or p["old_stops"]:
             for s in stop:
                 st.caption(f"⏸ {s}")
-            sure = st.checkbox(f"I have checked these {len(live)} orders. Place them with real money.", key="n500_sure",
+            sure = st.checkbox(f"I have checked these {len(live)} orders. Place them with real money.", key=f"{k}_sure",
                                disabled=bool(stop) or busy)
-            if st.button(f"Place {len(live)} real orders", type="primary", key="n500_place",
+            if st.button(f"Place {len(live)} real orders", type="primary", key=f"{k}_place",
                          disabled=bool(stop) or busy or not sure):
-                st.session_state["n500_order_error"] = None
-                start_background_job(ORDERS_JOB, _place_orders, v, p["rows"], others)
+                st.session_state[f"{k}_order_error"] = None
+                start_background_job(ORDERS_JOB, _place_orders, v, p["rows"], others, s)
                 st.rerun()
-    if on and st.button("Park spare cash in the cash fund", key="n500_park", disabled=busy,
+    if on and s is ml.M500 and st.button("Park spare cash in the cash fund", key="n500_park", disabled=busy,
                         help="Buys the cash fund (LIQUIDCASE) with money not needed for orders. Keep it free if you have buys due today."):
         try:
             e = ml.park_cash(now)
@@ -211,43 +295,52 @@ def _real_account(v, table_html, csv_download, now):
         except Exception as x:
             st.error(str(x))
     with st.expander("Settings"):
-        want = st.toggle("Use this strategy with real money", value=on, key=f"n500_live_{on}", disabled=busy,
-                         help="Turns the order button on. The old strategy's daily scan, "
-                              "gap check and order buttons stop while this is on.")
-        if want != on:
-            st.warning("The old strategy will stop: no daily scan, no 9:16 gap check. Its stop orders in Zerodha stay until you sell those stocks."
-                       if want else "The order button turns off. The old strategy's scan and gap check start again.")
-            if st.button("Confirm", key="n500_live_confirm"):
-                try:
-                    ml.set_enabled(want)
-                    st.rerun()
-                except ValueError as e:
-                    st.error(str(e))
-        if on:
-            hands_off = st.toggle("Place orders automatically each morning", value=auto, key=f"n500_auto_{auto}", disabled=busy,
-                                  help="Runs at the time set in Admin, after you have logged in to Zerodha. "
-                                       "Anything unusual, such as a stock split, waits for your check.")
-            if hands_off != auto:
-                ml.set_auto(hands_off)
-                st.rerun()
-    with st.expander("Adding money"):
-        st.markdown(f"""
-Add any amount to Zerodha, on any day, or skip a month. There is nothing to enter here.
-
-- Each evening the update finds the new money, tells your phone and saves it in the ledger.
-- It is invested at the next monthly buying. To be included, have it in Zerodha by 3:30 pm on **{day(v['next_month_check'])}**.
-- While the strategy is in cash, new money is invested as soon as the market check passes.
-""")
+        switches(s, k, busy)
+    with st.expander("Money and SIP"):
+        if v.get("next_month_check"):
+            st.markdown(f"For this month's Momentum 500 buying, have the money in Zerodha by 3:30 pm on **{day(v['next_month_check'])}**.")
+        money(k, table_html)
         if v["deposits"]:
+            st.caption(f"Money added to (+) or taken out of (−) {s.name}")
             st.markdown(table_html(pd.DataFrame(v["deposits"]), num_fmt={"amount": "{:+,.0f}"}), unsafe_allow_html=True)
-    placed = ml.order_log()
+    placed = ml.order_log(st=s)
     if placed:
         with st.expander(f"Real orders placed ({len(placed)})"):
             df = pd.DataFrame(placed)
             st.markdown(table_html(df[["time", "action", "symbol", "qty", "filled", "price", "status", "reason", "note"]],
                                    sym_cols=["symbol"], num_fmt={"qty": "{:.0f}", "filled": "{:.0f}", "price": "₹{:,.2f}"}),
                         unsafe_allow_html=True)
-            csv_download(df, "n500_real_order_log")
+            csv_download(df, f"{k}_real_order_log")
+
+
+def value_chart(curve: list, start: str, key: str) -> None:
+    c = pd.DataFrame(curve)
+    if len(c) < 2:
+        st.caption(f"The chart starts after the second trading day. Tracking began on {day(start)}.")
+        return
+    fig = go.Figure()
+    for col, name, colour, dash in (("value", "This strategy", "#1d9e75", None), ("benchmark", "Nifty 50", "#378add", None),
+                                    ("paid", "Money put in", "#8a8980", "dot")):
+        if c[col].notna().any():
+            fig.add_trace(go.Scatter(x=pd.to_datetime(c["date"]), y=c[col], name=name, mode="lines",
+                                     line=dict(color=colour, width=2, dash=dash), hovertemplate="₹%{y:,.0f}"))
+    fig.update_layout(height=270, margin=dict(l=10, r=10, t=10, b=10), hovermode="x unified",
+                      paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                      legend=dict(orientation="h", y=-0.25, yanchor="top", x=0), yaxis=dict(tickprefix="₹", tickformat=",.0f"))
+    st.plotly_chart(fig, width="stretch", key=key)
+
+
+def result_cards(v: dict) -> list[str]:
+    gain = v["value"] - v["paid"]
+    cards = [_metric("Portfolio value", rupees(v["value"]), f"Cash {rupees(v['cash'])}"),
+             _metric("Money put in", rupees(v["paid"]), f"Last added {rupees(v['deposits'][0]['amount'])}" if v["deposits"] else "Starting money"),
+             _metric("Gain / loss", rupees(gain, True), f"{gain / v['paid'] * 100:+.1f}% of money put in" if v["paid"] else "",
+                     "ov-pos" if gain > 0.5 else "ov-neg" if gain < -0.5 else "")]
+    if v["benchmark"] is not None:
+        lead = v["value"] - v["benchmark"]
+        cards.append(_metric("Ahead of Nifty 50", rupees(lead, True), f"Same money in Nifty: {rupees(v['benchmark'])}",
+                             "ov-pos" if lead > 0.5 else "ov-neg" if lead < -0.5 else ""))
+    return cards
 
 
 def render(table_html, csv_download, view_path=None, now=None):
@@ -282,17 +375,8 @@ def render(table_html, csv_download, view_path=None, now=None):
                    "Update before acting on the orders below.")
 
     style, text = next_step(v)
-    gain = v["value"] - v["paid"]
     held = pd.DataFrame(v["holdings"])
-    cards = [_metric("Portfolio value", rupees(v["value"]), f"Cash {rupees(v['cash'])}"),
-             _metric("Money put in", rupees(v["paid"]), f"Last added {rupees(v['deposits'][0]['amount'])}" if v["deposits"] else "Starting money"),
-             _metric("Gain / loss", rupees(gain, True), f"{gain / v['paid'] * 100:+.1f}% of money put in",
-                     "ov-pos" if gain > 0.5 else "ov-neg" if gain < -0.5 else "")]
-    if v["benchmark"] is not None:
-        lead = v["value"] - v["benchmark"]
-        cards.append(_metric("Ahead of Nifty 50", rupees(lead, True), f"Same money in Nifty: {rupees(v['benchmark'])}",
-                             "ov-pos" if lead > 0.5 else "ov-neg" if lead < -0.5 else ""))
-    cards += [_metric("Market score", f"{v['market_score'] * 100:.0f}%", "Share of money to invest"),
+    cards = result_cards(v) + [_metric("Market score", f"{v['market_score'] * 100:.0f}%", "Share of money to invest"),
               _metric("Stocks held", f"{len(held)} / {mp.RULES['positions']}", "All cash" if held.empty else "")]
     st.markdown(f'<div class="ov-grid-metrics">{"".join(cards)}</div>', unsafe_allow_html=True)
 
@@ -324,20 +408,7 @@ def render(table_html, csv_download, view_path=None, now=None):
                     'to the market score. At 0% everything is sold.</div>', unsafe_allow_html=True)
     with b, st.container(border=True, key="ov-card-n500-curve"):
         _title("Value against the same money in Nifty 50", colour="var(--ov-green)")
-        c = pd.DataFrame(v["curve"])
-        if len(c) < 2:
-            st.caption(f"The chart starts after the second trading day. Tracking began on {day(v['start'])}.")
-        else:
-            fig = go.Figure()
-            for col, name, colour, dash in (("value", "This strategy", "#1d9e75", None), ("benchmark", "Nifty 50", "#378add", None),
-                                            ("paid", "Money put in", "#8a8980", "dot")):
-                if c[col].notna().any():
-                    fig.add_trace(go.Scatter(x=pd.to_datetime(c["date"]), y=c[col], name=name, mode="lines",
-                                             line=dict(color=colour, width=2, dash=dash), hovertemplate="₹%{y:,.0f}"))
-            fig.update_layout(height=270, margin=dict(l=10, r=10, t=10, b=10), hovermode="x unified",
-                              paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-                              legend=dict(orientation="h", y=-0.25, yanchor="top", x=0), yaxis=dict(tickprefix="₹", tickformat=",.0f"))
-            st.plotly_chart(fig, width="stretch", key="n500_curve")
+        value_chart(v["curve"], v["start"], "n500_curve")
 
     with st.container(border=True, key="ov-card-n500-holdings"):
         _title("Strategy holdings", f"{len(held)} stocks", "var(--ov-green)")

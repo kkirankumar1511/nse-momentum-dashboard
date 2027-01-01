@@ -344,3 +344,18 @@ Look-ahead: all data after 4 cut dates replaced by noise; 48/140/168/264 signal 
 153 stopped-trading stocks are in the data. Cost 0.5% a side 20.5/-15.3; bought a day later 19.6/-17.9; ten start quarters 14.6-27.5, all above NIFTY 500 except by only
 3.4-3.7 points from Apr and Jul 2021. Hold 230-270 days 18.9-21.7, fall to -20.8. Without PFC, TATAELXSI, RECLTD 16.3/-14.7. 5 trades with doubtful old history
 removed: 21.4/-15.8. Known limits: scores cover 235 of 500 members in Jul 2019 (382 by 2021); no dividends or tax; rules chosen on the same years after 150+ versions.
+
+## Breakout portfolio on the dashboard (1 Jan 2027)
+
+- `breakout_paper.py` is the engine, worked through day by day inside Momentum 500's evening update. Checked against the research
+  backtest: the same 331 signals and 61 trades (21.0% a year, worst fall -15.2%). Scrambling all data after four dates changes
+  nothing before them.
+- Starting file `cache/breakout/state.pkl` holds every stock's old high. 85 of 85 randomly chosen stocks matched a fresh read from
+  Zerodha and Yahoo within 1%. Stocks that join the NIFTY 500 later are read automatically.
+- Starts with no money and switched off. A practice run with Rs 1,00,000 follows the rules meanwhile.
+- One Zerodha account: Breakout's shares are in `strategy_holdings`, its cash is what it was given less its own orders; the rest is
+  Momentum 500's. New money goes to Momentum 500 unless a share for Breakout is set. Cash can be moved at the evening update.
+- SIP test (first lump 10 times the monthly amount, 17 start quarters 2019-23, median yearly return): keep as cash for the next
+  buys 15.8; bigger new buys 17.7-17.8; top up held stocks 17.0-17.3; NIFTY 500 10.0. About 40% stays idle. The differences are
+  too small to add a rule, so the tested rule stays: new money waits as cash and each new stock gets 10% of the total.
+- The old F&O strategy is hidden (`old_strategy_shown`, bottom of Admin); its scan and gap check then do nothing.

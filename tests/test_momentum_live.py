@@ -19,7 +19,9 @@ import momentum_live as ml
 import momentum_paper as mp
 
 assert state_db.get_conn().execute("PRAGMA database_list").fetchone()[2].startswith(os.path.realpath(TMP)[:3])
-mp.DIR = TMP
+mp.DIR = ml.bp.DIR = TMP + "/a"
+ml.bp.DIR = TMP + "/b"
+os.makedirs(mp.DIR), os.makedirs(ml.bp.DIR)
 config.STRATEGY.update(cash_sweep_enabled=True, cash_sweep_symbol="LIQUIDCASE", intraday_live_enabled=False,
                        dp_charge_per_scrip=15.34)
 lr.CASH_WAIT_TIMEOUT_S = 0.1
@@ -87,7 +89,7 @@ try:
     raise SystemExit("placed orders while switched off")
 except RuntimeError:
     assert not b.sent
-state_db.update_strategy_config({"auto_execute_trades": True})
+state_db.update_strategy_config({"auto_execute_trades": True, "old_strategy_shown": True})
 try:
     ml.set_enabled(True)
     raise SystemExit("allowed next to the old strategy")

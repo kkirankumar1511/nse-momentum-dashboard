@@ -45,6 +45,7 @@ import intraday_db as idb
 import intraday_market as imkt
 import intraday_strategy as istrat
 import live_ticker
+import breakout_page
 import momentum_live
 import momentum_page
 import kite_client
@@ -1198,8 +1199,11 @@ COLUMN_LABELS = {
     # Momentum 500 page
     "weight_pct": "Weight", "stop_gap_pct": "Room to stop", "entry": "Bought at",
     "have": "You have", "target": "Strategy has", "filled": "Filled", "time": "Time",
-    "momentum_500": "Momentum 500 update", "momentum_500_filings": "Momentum 500 filings",
-    "momentum_500_orders": "Momentum 500 orders",
+    "momentum_500": "Momentum 500 + Breakout update", "momentum_500_filings": "Company filings",
+    "momentum_500_orders": "Momentum 500 orders", "breakout_orders": "Breakout orders",
+    # Breakout page
+    "above_pct": "Above old high", "to_go_pct": "Still to rise", "high_date": "Old high from", "age": "Years old",
+    "volume": "Volume", "best_volume": "Best volume so far", "sell_below": "Sell if it closes below",
     "ret_6m": "6m return", "ret_12m": "12m return", "below_high": "Below 52w high",
     "symbol": "Symbol", "tradingsymbol": "Symbol",
     "qty": "Qty", "quantity": "Qty",
@@ -2453,6 +2457,9 @@ def _render_job_schedule_card() -> None:
             inputs = {}
             for key, job in scheduler.JOBS.items():
                 entry = sched[key]
+                if key in OLD_SCHEDULE and not _old_shown():
+                    inputs[key] = dict(entry)
+                    continue
                 c1, c2, c3, c4 = st.columns([3, 1.3, 0.9, 3])
                 days = {scheduler.MONDAY: "Mondays", scheduler.SATURDAY: "Saturdays"}.get(job.days, "Mon–Fri")
                 c1.markdown(f"{job.label}  \n<span style='font-size:0.8em;opacity:0.7'>"
@@ -2489,6 +2496,26 @@ def _render_job_schedule_card() -> None:
             st.success("Schedule saved.")
 
 
+def _old_shown() -> bool:
+    """The older F&O strategy's pages and settings are on show (switch at the bottom of Admin)."""
+    return bool(state_db.get_strategy_value("old_strategy_shown", False))
+
+
+def _admin_portfolios() -> None:
+    _dot = '<p class="ov-card-title"><span class="ov-dot" style="background:var(--ov-{});"></span>{}</p>'
+    c1, c2 = st.columns(2)
+    for col, s, k, rules in (
+            (c1, momentum_live.M500, "adm_n500", "Up to 20 stocks. Monthly buying, weekly market check."),
+            (c2, momentum_live.BRK, "adm_brk", "Up to 10 stocks, 10% each. Buys breakouts, sells after one year or on a false breakout.")):
+        with col, st.container(border=True, key=f"ov-card-{k}"):
+            st.markdown(_dot.format("blue" if k == "adm_n500" else "amber", s.name), unsafe_allow_html=True)
+            st.caption(f"{rules} The rules are fixed as tested.")
+            momentum_page.switches(s, k)
+    with st.container(border=True, key="ov-card-adm-money"):
+        st.markdown(_dot.format("green", "Money and SIP"), unsafe_allow_html=True)
+        momentum_page.money("adm", _ov_table_html)
+
+
 def page_admin():
     st.markdown(
         '<div class="ov-header"><div><span class="ov-h1">⚙️ Admin</span> '
@@ -2501,6 +2528,25 @@ def page_admin():
             'this app places real orders. Change it in "Change dashboard '
             'password" below.</div>', unsafe_allow_html=True)
 
+    _admin_portfolios()
+    if _old_shown():
+        _admin_old_strategy()
+    _admin_intraday()
+    _render_job_schedule_card()
+    _admin_push()
+    if _old_shown():
+        _admin_skip()
+    _admin_logins()
+    with st.expander("Old strategy"):
+        shown = st.toggle("Show the old F&O strategy's pages and settings", value=_old_shown(), key=f"adm_old_{_old_shown()}",
+                          help="Brings back Positional Dashboard, Live Rebalance, Screener, Backtest, Rebalance History and its settings. "
+                               "It places no orders while Momentum 500 uses real money.")
+        if shown != _old_shown():
+            state_db.update_strategy_config({"old_strategy_shown": bool(shown)})
+            st.rerun()
+
+
+def _admin_old_strategy():
     _strategy_tip = html_lib.escape(
         "Stored in state.db (strategy_config table) — takes effect "
         "immediately for this dashboard process (no restart needed), and "
@@ -2913,6 +2959,8 @@ def page_admin():
             config.STRATEGY.update(updates)  # live for this process -- no restart needed
             st.success("Strategy settings saved — in effect immediately.")
 
+
+def _admin_intraday():
     st.markdown(
         '<p class="ov-card-title" style="margin-top:14px;"><span class="ov-dot" '
         'style="background:var(--ov-red);"></span>⚡ Intraday strategy (DaysLowVolumnBreakout)</p>',
@@ -3070,8 +3118,8 @@ def page_admin():
             st.success("Intraday settings saved — in effect immediately "
                        "(squareoff time: from the engine's next start).")
 
-    _render_job_schedule_card()
 
+def _admin_push():
     st.markdown(
         '<p class="ov-card-title" style="margin-top:14px;"><span class="ov-dot" '
         'style="background:var(--ov-blue);"></span>🔔 Push notifications</p>',
@@ -3164,6 +3212,8 @@ def page_admin():
                 st.success(f"Sent to {_n_subs - len(_dead)} device(s)."
                           + (f" Removed {len(_dead)} dead subscription(s)." if _dead else ""))
 
+
+def _admin_skip():
     _skip_tip = html_lib.escape(
         "Manually excluded symbols are removed from config.UNIVERSE — the "
         "shared candidate list the Screener, Live Rebalance, and "
@@ -3229,6 +3279,8 @@ def page_admin():
             unsafe_allow_html=True)
         _ov_pagination_controls(skip_table, key="admin_skip")
 
+
+def _admin_logins():
     col_pw, col_api = st.columns(2)
     with col_pw:
       with st.container(border=True, key="ov-card-admin-password"):
@@ -6644,7 +6696,9 @@ def page_fundamentals():
 
 JOB_TYPES = ["rebalance_scan", "gap_check", "fundamentals_refresh", "screen_run",
             "backtest_run", "intraday_backtest_run", "momentum_500", "momentum_500_orders",
-            "momentum_500_filings"]
+            "breakout_orders", "momentum_500_filings"]
+OLD_JOB_TYPES = ("rebalance_scan", "gap_check", "screen_run", "backtest_run")
+OLD_SCHEDULE = ("rebalance", "gap_check")     # hidden with the old strategy; they then do nothing
 
 # job_runs.job_type -> scheduler.JOBS key, for the job types the scheduler
 # launches. screen_run/backtest_run/intraday_backtest_run have no entry --
@@ -6655,6 +6709,7 @@ _JOB_TYPE_TO_SCHEDULER_KEY = {
     "fundamentals_refresh": "fundamentals",
     "momentum_500": "momentum_500",
     "momentum_500_orders": "momentum_500_orders",
+    "breakout_orders": "breakout_orders",
     "momentum_500_filings": "momentum_500_filings",
 }
 
@@ -6712,6 +6767,8 @@ def page_job_log():
     _job_tones = {"success": "green", "failed": "red", "running": "amber"}
     _job_cards = []
     for jt in JOB_TYPES:
+        if jt in OLD_JOB_TYPES and not _old_shown():
+            continue
         last = state_db.get_last_job_run(jt)
         label = COLUMN_LABELS.get(jt, jt)
         next_run_line = _format_next_run(jt)
@@ -8657,6 +8714,48 @@ def _schedule_table_rows(cfg: dict) -> str:
 def page_guide():
     st.markdown(_GUIDE_CSS, unsafe_allow_html=True)
     cfg = config.STRATEGY
+    if _old_shown():
+        _guide_old_strategy(cfg)
+    else:
+        _guide_portfolios()
+    _guide_intraday(cfg)
+    _guide_pages()
+
+
+def _guide_portfolios():
+    st.markdown(
+        '<div class="guide-hero"><h1>📘 How This System Works</h1>'
+        '<p>Two portfolios hold stocks for months: <b>Momentum 500</b> and <b>Breakout</b>. They share one Zerodha '
+        'account, but each has its own money, its own stocks and its own on/off switch. A separate intraday strategy '
+        'is explained further down.</p></div>'
+        '<div class="guide-toc"><a href="#g-two">🚀 The two portfolios</a><a href="#g-day">📅 A normal day</a>'
+        '<a href="#g-money">💰 Money and SIP</a><a href="#g-intraday">⚡ Intraday trading</a>'
+        '<a href="#g-pages">🧭 Tour of every page</a></div>', unsafe_allow_html=True)
+    st.markdown(_guide_section("🚀", "green", "The two portfolios", anchor="g-two",
+                               subtitle="Each page ends with its full rules.")
+                + '<table class="guide-table"><tr><th></th><th>Momentum 500</th><th>Breakout</th></tr>'
+                '<tr><td>Buys</td><td>The strongest risers of the last 6 and 12 months</td>'
+                '<td>Stocks crossing an all-time high at least 2 years old, on strong volume</td></tr>'
+                '<tr><td>Stocks</td><td>Up to 20</td><td>Up to 10, 10% each</td></tr>'
+                '<tr><td>When it buys</td><td>Once a month</td><td>The day after a signal</td></tr>'
+                '<tr><td>When it sells</td><td>Trailing stop, falls out of the top 40, or the market turns weak</td>'
+                '<td>False breakout in the first 20 days, otherwise after one year</td></tr>'
+                '<tr><td>Weak market</td><td>Moves to cash, checked weekly</td><td>No market check</td></tr></table></div>',
+                unsafe_allow_html=True)
+    st.markdown(_guide_section("📅", "amber", "A normal day", anchor="g-day", subtitle="Times can be changed in Admin.")
+                + '<div class="guide-card"><ul><li><b>Morning:</b> log in to Zerodha. If automatic orders are on, the day\'s orders '
+                'are placed from about 9:17. If not, open the strategy\'s page and approve them.</li>'
+                '<li><b>After 4 pm:</b> the update reads the closing prices, looks for new money and works out the next orders. '
+                'Your phone gets a message when there is something to know.</li>'
+                '<li><b>Nothing to do</b> is the normal result on most days.</li></ul></div></div>', unsafe_allow_html=True)
+    st.markdown(_guide_section("💰", "blue", "Money and SIP", anchor="g-money", subtitle="Set in Admin, or on either portfolio\'s page.")
+                + '<div class="guide-card"><ul><li><b>Add money</b> to Zerodha on any day, any amount. The evening update finds it.</li>'
+                '<li><b>Who gets it:</b> Momentum 500, unless you give Breakout a share. The share works while Breakout is switched on.</li>'
+                '<li><b>Move money</b> between the two at any time. Only cash can move, and it happens at the evening update.</li>'
+                '<li><b>Take money out:</b> it comes out of Momentum 500.</li></ul></div></div>', unsafe_allow_html=True)
+
+
+def _guide_old_strategy(cfg):
     stop_mode = ("MAD Volatility Trail" if cfg.get("mad_stop_enabled") else
                 "ATR Trailing" if cfg.get("trailing_stop_enabled") else "Fixed ATR")
     sizing_mode = ("Equal-weight (advanced allocator)"
@@ -9033,7 +9132,8 @@ def page_guide():
         'anchored to the same day of the month cycle after cycle.</p></div>'
         '</div></div>', unsafe_allow_html=True)
 
-    # ---- Intraday trading -------------------------------------------
+
+def _guide_intraday(cfg):
     _intraday_mode = ("LIVE" if cfg.get("intraday_live_enabled", False) else "PAPER")
     _intraday_capital = (cfg.get("intraday_live_capital", 1_000_000.0) if _intraday_mode == "LIVE"
                         else cfg.get("intraday_paper_capital", 1_000_000.0))
@@ -9222,18 +9322,21 @@ def page_guide():
         'stays a meaningful ongoing check rather than freezing the moment real money goes in.</p></div>'
         '</div>', unsafe_allow_html=True)
 
-    # ---- Pages tour -------------------------------------------------
+
+def _guide_pages():
     st.markdown(_guide_section("🧭", "pink", "Tour of every page", anchor="g-pages",
                                subtitle="What each tab in the sidebar actually shows you."),
                unsafe_allow_html=True)
     _pages_tour = [
+        ("🚀", "Momentum 500", "The main portfolio: orders, holdings, market check, settings and money."),
+        ("📈", "Breakout", "The breakout portfolio: signals, stocks close to an old high, orders, settings and money."),
         ("🏠", "Positional Dashboard", "Your portfolio at a glance — equity curve, today's snapshot, live holdings summary."),
         ("⚡", "Intraday Live Runner", "The DaysLowVolumnBreakout intraday strategy — NIFTY breadth, today's candidates, live signal/position state."),
         ("📡", "Live Rebalance", "Today's proposed sells/buys/top-ups/stop-updates — review and execute, or watch auto-execute run."),
         ("💼", "Positions & Trade", "Your real, live broker holdings and intraday positions, plus manual order entry."),
         ("🔍", "Screener", "The full ranked universe — every gate, every score, browsable and chartable on demand."),
         ("📊", "Fundamentals", "The XBRL-based value-score scan across the universe, with the rubric behind every number."),
-        ("⚙️", "Admin", "Every strategy setting in one form — stop mechanism, sizing, gates, automation toggles."),
+        ("⚙️", "Admin", "Switches and money for both portfolios, intraday settings, job times and logins."),
         ("💰", "Ledger", "Deposits/withdrawals for accurate XIRR, plus DP charges and recurring costs."),
         ("📒", "Positional Tradebook", "Every trade this app has ever opened, with its entry snapshot, real exit type, and live P&L."),
         ("📒", "Intraday Tradebook", "Every intraday position's target/stop/squareoff legs, with realized P&L and cost breakdown."),
@@ -9245,7 +9348,8 @@ def page_guide():
         '<div class="guide-pages-grid">'
         + "".join(f'<div class="guide-page-card"><span class="icon">{icon}</span>'
                   f'<h5>{html_lib.escape(name)}</h5><p>{html_lib.escape(desc)}</p></div>'
-                  for icon, name, desc in _pages_tour)
+                  for icon, name, desc in _pages_tour
+                  if _old_shown() or name not in ("Positional Dashboard", "Live Rebalance", "Screener", "Rebalance History", "Backtest"))
         + '</div></div>', unsafe_allow_html=True)
 
     st.markdown(
@@ -9258,12 +9362,17 @@ def page_momentum_500():
     momentum_page.render(_ov_table_html, _ov_csv_download)
 
 
+def page_breakout():
+    breakout_page.render(_ov_table_html, _ov_csv_download)
+
+
 # ---------------------------------------------------------------------------
 # Navigation
 # ---------------------------------------------------------------------------
 
 page_cockpit_p = st.Page(page_cockpit, title="Positional Dashboard", icon="🏠")
 page_momentum_500_p = st.Page(page_momentum_500, title="Momentum 500", icon="🚀")
+page_breakout_p = st.Page(page_breakout, title="Breakout", icon="📈")
 page_screener_p = st.Page(page_screener, title="Screener", icon="🔍")
 page_live_rebalance_p = st.Page(page_live_rebalance, title="Live Rebalance", icon="📡")
 page_positions_trade_p = st.Page(page_positions_trade, title="Positions & Trade", icon="💼")
@@ -9349,14 +9458,9 @@ with st.sidebar:
 
     st.markdown('<p class="ov-side-label">Trading</p>', unsafe_allow_html=True)
     st.page_link(page_intraday_dashboard_p)
-    _new_live = momentum_live.enabled()
     st.page_link(page_momentum_500_p)
-    st.page_link(page_cockpit_p)
-    if not _new_live:
-        st.page_link(page_live_rebalance_p)
+    st.page_link(page_breakout_p)
     st.page_link(page_positions_trade_p)
-    if not _new_live:
-        st.page_link(page_screener_p)
     st.page_link(page_fundamentals_p)
     st.page_link(page_admin_p)
     st.page_link(page_ledger_p)
@@ -9366,16 +9470,13 @@ with st.sidebar:
     st.page_link(page_intraday_tradebook_p)
     st.page_link(page_intraday_logs_p)
     st.page_link(page_job_log_p)
-    if not _new_live:
-        st.page_link(page_rebalance_history_p)
 
     st.markdown('<p class="ov-side-label">Testing</p>', unsafe_allow_html=True)
-    if not _new_live:
-        st.page_link(page_backtest_p)
     st.page_link(page_intraday_backtest_p)
 
-    if _new_live:
+    if _old_shown():
         st.markdown('<p class="ov-side-label">Old strategy</p>', unsafe_allow_html=True)
+        st.page_link(page_cockpit_p)
         st.page_link(page_live_rebalance_p)
         st.page_link(page_screener_p)
         st.page_link(page_rebalance_history_p)
@@ -9466,7 +9567,7 @@ _logo_html = (f'<img src="{_logo_uri}" class="ov-topbar-logo" alt="KK Trading Sy
 # via absolute positioning against this container (position:relative on
 # .st-key-ov-topbar) -- it can't overlap or squeeze anything else because
 # it no longer participates in anyone else's layout math.
-_top_chips = momentum_page.top_chips() if momentum_live.enabled() else (
+_top_chips = momentum_page.top_chips() if momentum_live.enabled() or not _old_shown() else (
     f'{_pending_chip}'
     f'<span class="ov-chip ov-chip-accent">{_scan_chip_g}</span>'
     f'<span class="ov-chip ov-chip-success">Slots {_open_slots}/'
@@ -9498,10 +9599,10 @@ with st.container(key="ov-topbar"):
     if st.button("Sync", key="ov_sync"):
         st.rerun()
 
-nav = st.navigation([page_momentum_500_p, page_cockpit_p, page_live_rebalance_p, page_positions_trade_p,
-                    page_screener_p, page_fundamentals_p, page_tradebook_p,
-                    page_job_log_p, page_rebalance_history_p, page_backtest_p,
-                    page_admin_p, page_ledger_p, page_guide_p,
+nav = st.navigation([page_momentum_500_p, page_breakout_p, page_positions_trade_p,
+                    *([page_cockpit_p, page_live_rebalance_p, page_screener_p, page_rebalance_history_p,
+                       page_backtest_p] if _old_shown() else []),
+                    page_fundamentals_p, page_tradebook_p, page_job_log_p, page_admin_p, page_ledger_p, page_guide_p,
                     page_intraday_dashboard_p, page_intraday_tradebook_p,
                     page_intraday_logs_p, page_intraday_backtest_p], position="hidden")
 nav.run()

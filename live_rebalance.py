@@ -293,6 +293,9 @@ def apply_corporate_action_adjustment(flag_id: int) -> dict:
             int(f["position_id"]), new_qty, new_entry_price,
             new_current_stop, new_highest_close)
     state_db.apply_corporate_action_to_trade(sym, new_qty, new_entry_price, new_current_stop)
+    own = state_db.get_strategy_holdings("breakout").get(sym, 0)
+    if own:
+        state_db.set_strategy_holding("breakout", sym, min(new_qty, round(own * ratio)))
 
     gtt_result = None
     gtt_id = f["old_gtt_trigger_id"]
@@ -660,6 +663,8 @@ def sweep_idle_cash(cfg: dict | None = None) -> dict | None:
     # after a SONACOMS sale, real order rejected needing Rs.336 more.
     # Held-back cash just gets swept the next run instead of lost.
     CASH_SWEEP_BUFFER = 1000.0
+    import momentum_live
+    available_cash -= momentum_live.keep_free()   # Breakout can buy on any morning
     qty_to_buy = int(max(available_cash - CASH_SWEEP_BUFFER, 0) // ltp) if ltp > 0 else 0
     if qty_to_buy <= 0:
         return None
@@ -1320,6 +1325,9 @@ def main_gap_check():
         print(f"{dt.datetime.now():%d %b %Y %H:%M:%S} Skipping gap-check -- "
              f"NSE holiday or weekend.")
         return
+    if not state_db.get_strategy_value("old_strategy_shown", False):
+        print(f"{dt.datetime.now():%d %b %Y %H:%M:%S} Skipping gap-check -- the old strategy is switched off.")
+        return
     if state_db.get_strategy_value("momentum500_live_enabled", False):
         # Momentum 500 sells only after a CLOSE below the stop, at the next open.
         print(f"{dt.datetime.now():%d %b %Y %H:%M:%S} Skipping gap-check -- "
@@ -1517,6 +1525,9 @@ def main():
     except Exception as e:
         print(f"{dt.datetime.now():%d %b %Y %H:%M:%S} Recurring-charge check failed: {e}")
 
+    if not state_db.get_strategy_value("old_strategy_shown", False):
+        print(f"{dt.datetime.now():%d %b %Y %H:%M:%S} Skipping rebalance scan -- the old strategy is switched off.")
+        return
     if state_db.get_strategy_value("momentum500_live_enabled", False):
         print(f"{dt.datetime.now():%d %b %Y %H:%M:%S} Skipping rebalance scan -- "
               f"real money follows Momentum 500.")

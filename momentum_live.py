@@ -1,16 +1,23 @@
-"""Real orders for the NIFTY 500 momentum strategy: approved by a click on the Momentum
-500 page or, when automatic orders are on, by the morning job (momentum_live.py --auto).
+"""Real orders for Momentum 500 and Breakout: approved by a click on the strategy's page or,
+when automatic orders are on, by its morning job (momentum_live.py --auto [breakout]).
+
+Both share one Zerodha account. Breakout's shares are counted in state_db.strategy_holdings and its
+cash is the money given to it plus and minus its own orders; everything else is Momentum 500's.
 
 Orders are the difference between the real account and the strategy's target
 quantities, worked out again from fresh holdings each time. Running it twice, or
 after a missed day, therefore cannot buy or sell anything a second time."""
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
+import os
 import threading
 import time
+from dataclasses import dataclass
 
+import breakout_paper as bp
 import config
 import kite_client
 import live_rebalance as lr
@@ -20,6 +27,7 @@ import state_db
 
 KEY = "momentum500_live_enabled"
 AUTO = "momentum500_auto_orders"
+SHARE, MOVES = "breakout_new_money_pct", "strategy_moves"
 OPEN, LAST = dt.time(9, 15), dt.time(15, 20)
 SPLIT_GAP = 0.20      # a price this far from the plan may be a split or bonus: do not trade it
 CASH_MARGIN = 1.005   # leave room for the price moving while orders go in
@@ -33,29 +41,69 @@ RETRY_DAYS = 7        # automatic orders: how long an unfilled order is tried ag
 _LOCK = threading.Lock()
 
 
-def enabled() -> bool:
+@dataclass(frozen=True)
+class Strategy:
+    name: str
+    key: str        # setting: real orders on
+    auto: str       # setting: orders without a click
+    job: str        # name in the job log
+
+    def path(self, name: str) -> str:
+        return bp._path(name) if self is BRK else mp._path(name)
+
+
+M500 = Strategy("Momentum 500", KEY, AUTO, "momentum_500_orders")
+BRK = Strategy("Breakout", "breakout_live_enabled", "breakout_auto_orders", "breakout_orders")
+
+
+@contextlib.contextmanager
+def _only_one():
+    """One set of orders at a time, across the dashboard and both morning jobs."""
+    busy = RuntimeError("Orders are already being placed.")
+    if not _LOCK.acquire(blocking=False):
+        raise busy
+    try:
+        os.makedirs(mp.DIR, exist_ok=True)
+        with open(mp._path("orders.lock"), "a+") as f:   # closing the file, or a crash, frees the lock
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise busy from None
+            yield
+    finally:
+        _LOCK.release()
+
+
+def enabled(st: Strategy = M500) -> bool:
     """Read from the database, so every process sees a change at once."""
-    return bool(state_db.get_strategy_value(KEY, False))
+    return bool(state_db.get_strategy_value(st.key, False))
 
 
 def old_auto_on() -> bool:
-    return bool(state_db.get_strategy_value("auto_execute_trades", False))
+    """The old strategy trades by itself. Never true while it is hidden: its scan then does nothing."""
+    return bool(state_db.get_strategy_value("auto_execute_trades", False) and state_db.get_strategy_value("old_strategy_shown", False))
 
 
-def auto_on() -> bool:
-    return enabled() and bool(state_db.get_strategy_value(AUTO, False))
+def auto_on(st: Strategy = M500) -> bool:
+    return enabled(st) and bool(state_db.get_strategy_value(st.auto, False))
 
 
-def set_auto(on: bool) -> None:
-    state_db.update_strategy_config({AUTO: bool(on)})
-    config.STRATEGY[AUTO] = bool(on)
+def set_auto(on: bool, st: Strategy = M500) -> None:
+    state_db.update_strategy_config({st.auto: bool(on)})
+    config.STRATEGY[st.auto] = bool(on)
 
 
-def set_enabled(on: bool) -> None:
+def set_enabled(on: bool, st: Strategy = M500) -> None:
     if on and old_auto_on():
         raise ValueError("Turn off \"Auto-execute sells/buys/top-ups\" in Admin first.")
-    state_db.update_strategy_config({KEY: bool(on)})
-    config.STRATEGY[KEY] = bool(on)
+    state_db.update_strategy_config({st.key: bool(on)})
+    config.STRATEGY[st.key] = bool(on)
 
 
 def real_quantities() -> dict[str, int]:
@@ -72,6 +120,48 @@ def real_quantities() -> dict[str, int]:
                 out[r["tradingsymbol"]] = out.get(r["tradingsymbol"], 0) + int(r["quantity"])
     out.pop(config.STRATEGY.get("cash_sweep_symbol", "LIQUIDCASE"), None)
     return {s: q for s, q in out.items() if q > 0}
+
+
+def own_quantities(st: Strategy, real: dict[str, int] | None = None) -> dict[str, int]:
+    """The shares in the account that belong to this strategy."""
+    real = real_quantities() if real is None else real
+    b = {s: min(q, real.get(s, 0)) for s, q in state_db.get_strategy_holdings("breakout").items()}
+    own = b if st is BRK else {s: q - b.get(s, 0) for s, q in real.items()}
+    return {s: q for s, q in own.items() if q > 0}
+
+
+def booked_quantities(st: Strategy) -> dict[str, int]:
+    """Shares this strategy should own by the tradebook. Any difference between the account and the
+    tradebook shows up for both strategies, so neither trades that stock by itself."""
+    real = real_quantities()
+    book = {s: int(p["qty"]) for s, p in state_db.get_open_positions().items()}
+    own = own_quantities(st, real)
+    return {s: own.get(s, 0) - real.get(s, 0) + book.get(s, 0) for s in set(real) | set(book)}
+
+
+def breakout_cash(state: dict | None = None) -> float:
+    """Breakout's money that is not in shares: what it was given, less its buys, plus its sales."""
+    try:
+        given = sum(((state or mp.load_state()).get("breakout_deposits") or {}).values())
+    except FileNotFoundError:
+        given = 0.0
+    return max(0.0, given + sum(order_cash(order_log(5000, BRK)).values()))
+
+
+def money_for(st: Strategy) -> float:
+    total, b = spendable(), breakout_cash()
+    return min(total, b) if st is BRK else max(0.0, total - b)
+
+
+def keep_free() -> float:
+    """Cash kept out of the cash fund so that Breakout can buy three stocks on any morning."""
+    cash = breakout_cash() if enabled(BRK) else 0.0
+    if not cash:
+        return 0.0
+    try:
+        return min(cash, 3 * _view(BRK)["value"] / bp.POSITIONS)
+    except (FileNotFoundError, KeyError):
+        return cash
 
 
 def open_orders() -> list[str]:
@@ -147,10 +237,10 @@ def price_and_fit(rows: list[dict], ltp: dict[str, float], plan_px: dict[str, fl
     return sorted(sells, key=lambda r: -r["amount"]) + buys
 
 
-def blockers(v: dict, now: dt.datetime) -> list[str]:
+def blockers(v: dict, now: dt.datetime, st: Strategy = M500) -> list[str]:
     """Why real orders cannot be placed now; empty when they can."""
     out = []
-    if not enabled():
+    if not enabled(st):
         out.append("Real orders are switched off.")
     if old_auto_on():
         out.append("The old strategy's auto-execute is on in Admin. Both must never trade the same money.")
@@ -164,10 +254,10 @@ def blockers(v: dict, now: dt.datetime) -> list[str]:
     return out
 
 
-def proposal(v: dict, sell_others: bool = False, select=None) -> dict:
+def proposal(v: dict, sell_others: bool = False, select=None, st: Strategy = M500) -> dict:
     """Fresh comparison with prices. Reads the account, changes nothing.
     select(rows, real) can narrow the orders down (automatic mode)."""
-    real = real_quantities()
+    real = own_quantities(st)
     c = compare(v, real)
     rows = list(c["orders"])
     if sell_others:
@@ -177,22 +267,25 @@ def proposal(v: dict, sell_others: bool = False, select=None) -> dict:
         rows = select(rows, real)
     ltp = prices([r["symbol"] for r in rows])
     plan_px = {**{h["symbol"]: h["price"] for h in v["holdings"]}, **{o["symbol"]: o["price"] for o in v["orders"]}}
-    cash = spendable()
+    cash = money_for(st)
     return dict(rows=price_and_fit(rows, ltp, plan_px, cash), others={s: real[s] for s in c["others"]},
                 matched=c["matched"], targets=len(v["targets"]), cash=cash, waiting=open_orders(),
                 old_stops=sorted(stop_orders() & {s for s, q in v["targets"].items() if q and real.get(s)}))
 
 
-def _book(r: dict, qty: int, price: float, stop: float) -> None:
+def _book(r: dict, qty: int, price: float, stop: float, st: Strategy = M500) -> None:
     """Keeps the tradebook and ledger in step with a real fill."""
+    if st is BRK:
+        own = state_db.get_strategy_holdings("breakout").get(r["symbol"], 0)
+        state_db.set_strategy_holding("breakout", r["symbol"], own + (qty if r["action"] == "BUY" else -qty))
     if r["action"] == "SELL":
-        state_db.sell_part(r["symbol"], qty, price, f"Momentum 500: {r['reason']}")
+        state_db.sell_part(r["symbol"], qty, price, f"{st.name}: {r['reason']}")
     elif r["symbol"] in state_db.get_open_positions():
         state_db.top_up_trade(r["symbol"], qty, price)
     else:
         pid = state_db.record_new_position(r["symbol"], price, qty, stop, None)
         state_db.record_trade_entry(r["symbol"], price, qty, stop,
-                                    {"entry_reason": f"Momentum 500: {r['reason']}"}, position_id=pid)
+                                    {"entry_reason": f"{st.name}: {r['reason']}"}, position_id=pid)
 
 
 def _drop_stop_orders(symbol: str) -> str:
@@ -208,7 +301,7 @@ def _drop_stop_orders(symbol: str) -> str:
     return done
 
 
-def _place(rows, stops, log, progress, span) -> None:
+def _place(rows, stops, log, progress, span, st: Strategy = M500) -> None:
     ids = {}
     for i, r in enumerate(rows):
         progress(f"{r['action']} {r['symbol']}", span[0] + (span[1] - span[0]) * i / max(len(rows), 1))
@@ -233,7 +326,7 @@ def _place(rows, stops, log, progress, span) -> None:
         e.update(status=f["status"], filled=f["filled_qty"], price=f["avg_price"] or None)
         if f["filled_qty"] > 0:
             try:
-                _book(r, f["filled_qty"], f["avg_price"], stops.get(r["symbol"], 0.0))
+                _book(r, f["filled_qty"], f["avg_price"], stops.get(r["symbol"], 0.0), st)
             except Exception as x:   # the order is real; a tradebook problem must be seen, not hide it
                 e["note"] = f"Filled, but not saved in the tradebook: {x}"
 
@@ -244,9 +337,9 @@ def buying_may_follow(day: dt.date) -> bool:
     return day == mp.week_check(day) or mp.next_trading_day(day).month != day.month
 
 
-def _save_log(entries: list[dict]) -> None:
+def _save_log(entries: list[dict], st: Strategy = M500) -> None:
     if entries:
-        with open(mp._path("live_orders.jsonl"), "a", encoding="utf-8") as f:
+        with open(st.path("live_orders.jsonl"), "a", encoding="utf-8") as f:
             f.writelines(json.dumps(e) + "\n" for e in entries)
 
 
@@ -267,23 +360,20 @@ def park_cash(now=None) -> dict | None:
         raise RuntimeError("Only while real orders are on, from 9:15 am to 3:20 pm on a trading day.")
     e = _park(t.date())
     if e:
-        with open(mp._path("live_orders.jsonl"), "a", encoding="utf-8") as f:
-            f.write(json.dumps(e) + "\n")
+        _save_log([e])
     return e
 
 
 def execute(v: dict, expected: list[dict] | None, sell_others: bool = False, progress_cb=None, now=None,
-            select=None) -> list[dict]:
+            select=None, st: Strategy = M500) -> list[dict]:
     """Places the orders the user just approved (expected), or in automatic mode those that
     select() lets through. Stops without trading if anything changed since the user looked."""
     progress = progress_cb or (lambda *_: None)
-    if not _LOCK.acquire(blocking=False):
-        raise RuntimeError("Orders are already being placed.")
-    try:
-        stop = blockers(v, now or dt.datetime.now())
+    with _only_one():
+        stop = blockers(v, now or dt.datetime.now(), st)
         if stop:
             raise RuntimeError(" ".join(stop))
-        p = proposal(v, sell_others, select)
+        p = proposal(v, sell_others, select, st)
         if p["waiting"]:
             raise RuntimeError(f"Orders still open in Zerodha for {', '.join(p['waiting'])}. Wait or cancel them first.")
         key = lambda rows: {(r["action"], r["symbol"]): r["qty"] for r in rows if r["qty"]}
@@ -302,7 +392,7 @@ def execute(v: dict, expected: list[dict] | None, sell_others: bool = False, pro
                 log.append(dict(time=dt.datetime.now().isoformat(timespec="seconds"), action="STOP ORDER", symbol=s, qty=0,
                                 filled=0, price=None, status="FAILED" if "by hand" in note else "REMOVED", order_id=None,
                                 note=note, reason="Old strategy's stop order"))
-            _place(sells, stops, log, progress, (0.0, 0.4))
+            _place(sells, stops, log, progress, (0.0, 0.4), st)
             if buys:
                 need = sum(r["amount"] for r in buys) * CASH_MARGIN
                 progress("Getting cash ready", 0.45)
@@ -314,6 +404,9 @@ def execute(v: dict, expected: list[dict] | None, sell_others: bool = False, pro
                                     note=sw.get("error", ""), reason="Release cash for buying"))
                 lr.wait_for_cash(need)   # sale money can take a moment to show up
                 have = lr.cash_available_for_swing(kite_client.get_margins()["equity"]["available"]["live_balance"])
+                if st is BRK or breakout_cash():   # never spend the other strategy's money
+                    have = min(have, p["cash"] + sum(e["filled"] * (e["price"] or 0) * (1 - TRADE_COST)
+                                                     for e in log if e["action"] == "SELL"))
                 fit = []
                 for r in buys:   # money from a failed or part-filled sale must not be spent
                     q = min(r["qty"], int(max(have, 0) // (r["price"] * CASH_MARGIN)))
@@ -326,21 +419,19 @@ def execute(v: dict, expected: list[dict] | None, sell_others: bool = False, pro
                         log.append(dict(time=dt.datetime.now().isoformat(timespec="seconds"), action="BUY", symbol=r["symbol"],
                                         qty=r["qty"], wanted=r["wanted"], filled=0, price=None, status="SKIPPED", order_id=None,
                                         note=r["note"], reason=r["reason"]))
-                _place(fit, stops, log, progress, (0.5, 0.95))
+                _place(fit, stops, log, progress, (0.5, 0.95), st)
             if all(e["status"] in FINAL | {"REMOVED", "SKIPPED", "FAILED"} for e in log if e["action"] != "CASH FUND"):
                 e = _park((now or dt.datetime.now()).date())
                 if e:
                     log.append(e)
         finally:
-            _save_log(log)
+            _save_log(log, st)
         return log
-    finally:
-        _LOCK.release()
 
 
-def order_log(limit=200) -> list[dict]:
+def order_log(limit=200, st: Strategy = M500) -> list[dict]:
     try:
-        with open(mp._path("live_orders.jsonl"), encoding="utf-8") as f:
+        with open(st.path("live_orders.jsonl"), encoding="utf-8") as f:
             return [json.loads(x) for x in f if x.strip()][-limit:][::-1]
     except FileNotFoundError:
         return []
@@ -359,14 +450,15 @@ def order_cash(log: list[dict]) -> dict[str, float]:
 
 
 def find_new_money(state: dict, nxt: dt.date, now: dt.datetime) -> str | None:
-    """Evening check: cash in Zerodha that this strategy's own orders do not explain is money the user
-    added. Any amount, any day. Saved in state["deposits"] from the next trading day, and in the ledger.
+    """Evening check: cash in Zerodha that the two strategies' own orders do not explain is money the user
+    added. Any amount, any day. Saved from the next trading day, and in the ledger. While Breakout is on, its
+    chosen share goes to state["breakout_deposits"]; the rest, and all withdrawals, to state["deposits"].
     Cash that is missing must stay missing for 3 evenings: sale money can arrive a day late."""
-    if not enabled() or now.time() < mp.CLOSE_READY or now.date() >= nxt:
+    if not (enabled() or enabled(BRK)) or now.time() < mp.CLOSE_READY or now.date() >= nxt:
         return None
     if open_orders():
         return "Orders are still open in Zerodha, so new money was not checked."
-    have, flows = spendable(), order_cash(order_log(5000))
+    have, flows = spendable(), {**order_cash(order_log(5000)), **order_cash(order_log(5000, BRK))}
     m = state.get("money")
     if m is None:
         state["money"] = dict(expected=have, done=flows, low=0, day=str(now.date()))
@@ -389,12 +481,61 @@ def find_new_money(state: dict, nxt: dt.date, now: dt.datetime) -> str | None:
             return (f"Rs.{extra:,.0f} extra cash found, but fewer shares than expected of {', '.join(gone)}. "
                     "Not counted as new money until this is cleared up.")
     m.update(expected=have, low=0, day=str(now.date()))
-    dep = state.setdefault("deposits", {})
-    dep[str(nxt)] = dep.get(str(nxt), 0.0) + round(extra, 2)
+    part = round(extra * new_money_share() / 100, 2) if extra > 0 else 0.0
+    _credit(state, nxt, M500, round(extra - part, 2))
+    _credit(state, nxt, BRK, part)
     since = now.date() - dt.timedelta(days=7)
     if not any(d >= since and abs(a - extra) <= max(NEW_MONEY, abs(extra) * 0.02) for d, a in state_db.get_capital_flows()):
-        state_db.record_cash_flow(str(now.date()), round(extra, 2), "Found by Momentum 500: money " + ("added" if extra > 0 else "taken out"))
+        state_db.record_cash_flow(str(now.date()), round(extra, 2), "Found in the evening check: money " + ("added" if extra > 0 else "taken out"))
     return None
+
+
+def _credit(state: dict, nxt: dt.date, st: Strategy, amount: float) -> None:
+    if amount:
+        dep = state.setdefault("breakout_deposits" if st is BRK else "deposits", {})
+        dep[str(nxt)] = round(dep.get(str(nxt), 0.0) + amount, 2)
+
+
+def new_money_share() -> float:
+    """Percent of newly added money that goes to Breakout; 0 while it is switched off."""
+    return min(100.0, max(0.0, float(state_db.get_strategy_value(SHARE, 0) or 0))) if enabled(BRK) else 0.0
+
+
+def planned_moves(state: dict | None = None) -> list[dict]:
+    """Moves asked for and not done yet."""
+    done = {d["id"] for d in (state or {}).get("moves_done", [])}
+    return [m for m in state_db.get_strategy_value(MOVES, []) or [] if m["id"] not in done]
+
+
+def plan_move(to: Strategy, amount: float, state: dict | None = None) -> None:
+    """Asks the next evening update to move money from the other strategy to this one."""
+    state_db.update_strategy_config({MOVES: planned_moves(state) + [
+        dict(id=dt.datetime.now().isoformat(), to="breakout" if to is BRK else "momentum500", amount=round(float(amount), 2))]})
+
+
+def cancel_moves() -> None:
+    state_db.update_strategy_config({MOVES: []})
+
+
+def apply_moves(state: dict, nxt: dt.date, now: dt.datetime) -> list[str]:
+    """Evening: moves planned money between the strategies. Only cash not in shares can move. Finished
+    moves are remembered in the state file, so one can never run twice."""
+    todo, notes = planned_moves(state), []
+    if not todo or now.time() < mp.CLOSE_READY or now.date() >= nxt:
+        return notes
+    if open_orders():
+        return ["Orders are still open in Zerodha, so no money was moved between the strategies."]
+    total = spendable()
+    for m in todo:
+        b = min(total, breakout_cash(state))
+        to, source = (BRK, M500) if m["to"] == "breakout" else (M500, BRK)
+        amount = round(min(m["amount"], max(0.0, total - b) if to is BRK else b), 2)
+        _credit(state, nxt, to, amount)
+        _credit(state, nxt, source, -amount)
+        state.setdefault("moves_done", []).append(dict(m, moved=amount, date=str(nxt)))
+        if amount < m["amount"] - 1:
+            notes.append(f"Only Rs.{amount:,.0f} of Rs.{m['amount']:,.0f} could be moved to {to.name}: there was no more free cash.")
+    return notes
 
 
 # ---------------------------------------------------------------- automatic mode
@@ -456,17 +597,17 @@ def _alert(title, body) -> None:
         _say(f"alert not sent: {e}")
 
 
-def _tell_once(held_back: list[str]) -> None:
+def _tell_once(held_back: list[str], st: Strategy = M500) -> None:
     """Held-back orders are reported when they change, not every morning."""
-    path = mp._path("held_back.json")
+    path = st.path("held_back.json")
     try:
         with open(path, encoding="utf-8") as f:
             old = json.load(f)
     except (FileNotFoundError, json.JSONDecodeError):
         old = []
     if held_back and held_back != old:
-        _alert("Momentum 500: please check", "Not placed automatically:\n" + "\n".join(held_back)
-               + "\nOpen Momentum 500 and press Compare with my account.")
+        _alert(f"{st.name}: please check", "Not placed automatically:\n" + "\n".join(held_back)
+               + f"\nOpen {st.name} and press Compare with my account.")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(held_back, f)
 
@@ -482,9 +623,9 @@ def _today(log: list[dict], since: str) -> list[dict]:
     return out
 
 
-def _finish_open(stops: dict, clock, wait) -> None:
+def _finish_open(stops: dict, clock, wait, st: Strategy = M500) -> None:
     """Follows today's orders that were still open and books what filled later."""
-    todo = [e for e in _today(order_log(), str(clock().date())) if e["order_id"] and e["status"] not in FINAL]
+    todo = [e for e in _today(order_log(st=st), str(clock().date())) if e["order_id"] and e["status"] not in FINAL]
     while todo and clock().time() < dt.time(15, 25):
         fills = lr._fetch_order_fills([e["order_id"] for e in todo], wait_s=0)
         for e in list(todo):
@@ -493,31 +634,31 @@ def _finish_open(stops: dict, clock, wait) -> None:
                 more = f["filled_qty"] - e["filled"]
                 e.update(status=f["status"], filled=f["filled_qty"], price=f["avg_price"] or None, note="Finished later")
                 if more > 0:
-                    _book(e, more, f["avg_price"], stops.get(e["symbol"], 0.0))
-                _save_log([e])
+                    _book(e, more, f["avg_price"], stops.get(e["symbol"], 0.0), st)
+                _save_log([e], st)
                 todo.remove(e)
         if todo:
             wait(120)
 
 
-def _view() -> dict:
-    with open(mp._path("view.json"), encoding="utf-8") as f:
+def _view(st: Strategy = M500) -> dict:
+    with open(st.path("view.json"), encoding="utf-8") as f:
         return json.load(f)
 
 
-def auto_run(clock=dt.datetime.now, wait=time.sleep) -> str:
+def auto_run(clock=dt.datetime.now, wait=time.sleep, st: Strategy = M500) -> str:
     """Morning job: waits for today's login, places today's orders, reports. Returns a summary."""
     told, runs, held_back, last, v = False, 0, [], "", None
     began = clock().isoformat(timespec="seconds")
-    while clock().time() < AUTO_UNTIL and auto_on():   # switching it off also stops a waiting job
-        v, today = _view(), clock().date()
+    while clock().time() < AUTO_UNTIL and auto_on(st):   # switching it off also stops a waiting job
+        v, today = _view(st), clock().date()
         try:
             kite = kite_client.get_kite()
             kite.profile()
         except Exception as e:
             _say(f"no Zerodha login yet: {type(e).__name__}")
             if not told and (v["orders"] or v["next_open"] < str(today)):
-                _alert("Momentum 500: login needed", "Log in to Zerodha. Today's orders start by themselves after that.")
+                _alert(f"{st.name}: login needed", "Log in to Zerodha. Today's orders start by themselves after that.")
                 told = True
             wait(120)
             continue
@@ -525,16 +666,15 @@ def auto_run(clock=dt.datetime.now, wait=time.sleep) -> str:
             if v["next_open"] < str(today):   # last evening's update did not run
                 _say("results are old, updating first")
                 mp.update(kite)
-                v = _view()
-            _finish_open(v.get("stops", {}), clock, wait)
+                v = _view(st)
+            _finish_open(v.get("stops", {}), clock, wait, st)
             lr.detect_corporate_actions()     # shows share-count changes on Positions & Trade
             held_back = []
-            booked = {s: int(p["qty"]) for s, p in state_db.get_open_positions().items()}
-            pick = auto_select(v, booked, shortfalls(order_log(), today), held_back)
-            new = execute(v, None, now=clock(), select=pick)
+            pick = auto_select(v, booked_quantities(st), shortfalls(order_log(st=st), today), held_back)
+            new = execute(v, None, now=clock(), select=pick, st=st)
             last = ""
             runs += 1
-            _finish_open(v.get("stops", {}), clock, wait)
+            _finish_open(v.get("stops", {}), clock, wait, st)
             again = [e for e in new if e["action"] in ("BUY", "SELL") and e["status"] in ("FAILED", "REJECTED", "CANCELLED", "SKIPPED")]
             if not again or runs >= 3:
                 break
@@ -543,16 +683,16 @@ def auto_run(clock=dt.datetime.now, wait=time.sleep) -> str:
             last = str(e) or type(e).__name__
             _say(f"will retry: {last}")
             wait(120)
-    trades = _today(order_log(), began)
+    trades = _today(order_log(st=st), began)
     if v is None or (not trades and not runs):
-        if not auto_on():
+        if not auto_on(st):
             return "Switched off while waiting"
         missed = [dict(time=clock().isoformat(timespec="seconds"), action=o["action"], symbol=o["symbol"], qty=o["qty"],
                        wanted=o["qty"], filled=0, price=None, status="MISSED", order_id=None, note=last or "No Zerodha login",
                        reason=o["reason"]) for o in (v or {}).get("orders", [])]
-        _save_log(missed)     # tried again on the next trading day
+        _save_log(missed, st)     # tried again on the next trading day
         if missed or last:
-            _alert("Momentum 500: orders NOT placed", f"{len(missed)} orders were missed. {last or 'No Zerodha login before 3 pm.'} "
+            _alert(f"{st.name}: orders NOT placed", f"{len(missed)} orders were missed. {last or 'No Zerodha login before 3 pm.'} "
                    "They are tried again on the next trading day.")
         return f"{len(missed)} orders missed"
     latest, filled = {}, {}
@@ -567,24 +707,24 @@ def auto_run(clock=dt.datetime.now, wait=time.sleep) -> str:
         body += [f"NOT DONE: {e['action']} {e['symbol']} {e['qty']} ({e['status']}) {e['note']}"[:120] for e in bad]
         body += [f"Problem: {last}"] if last else []
         body += [f"{e['symbol']}: {e['note']}" for e in latest.values() if "not saved" in e["note"]]
-        _alert(f"Momentum 500: {len(latest) - len(bad)} of {len(latest)} orders done", "\n".join(body))
-    _tell_once(held_back)
+        _alert(f"{st.name}: {len(latest) - len(bad)} of {len(latest)} orders done", "\n".join(body))
+    _tell_once(held_back, st)
     return f"{len(latest) - len(bad)} of {len(latest)} orders done, {len(held_back)} held back"
 
 
-def main_auto() -> None:
+def main_auto(st: Strategy = M500) -> None:
     if not nse_holidays.is_trading_day(dt.date.today()):
         return _say("Skipping: holiday or weekend.")
-    if not auto_on():
+    if not auto_on(st):
         return _say("Automatic orders are off.")
-    with state_db.job_run("momentum_500_orders", "scheduled") as jr:
-        jr["summary"] = auto_run()
+    with state_db.job_run(st.job, "scheduled") as jr:
+        jr["summary"] = auto_run(st=st)
         _say(jr["summary"])
 
 
 if __name__ == "__main__":
     import sys
     if "--auto" in sys.argv:
-        main_auto()
+        main_auto(BRK if "breakout" in sys.argv else M500)
     else:
-        print("Usage: python momentum_live.py --auto")
+        print("Usage: python momentum_live.py --auto [breakout]")

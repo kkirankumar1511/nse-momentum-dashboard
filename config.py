@@ -396,6 +396,17 @@ _STRATEGY_DEFAULTS = {
     # Its morning job places orders without a click (needs the setting above too).
     "momentum500_auto_orders": False,
 
+    # Breakout portfolio (breakout_paper.py): same account, own money and own switches.
+    # Its money is kept in Momentum 500's state file, because both are worked out together.
+    "breakout_live_enabled": False,
+    "breakout_auto_orders": False,
+    "breakout_new_money_pct": 0,     # share of money added to Zerodha that goes to Breakout
+    "strategy_moves": [],            # money to move between the two at the next evening update
+
+    # The older F&O strategy. Off: its pages and settings are hidden and its scheduled
+    # scan and gap check do nothing. Switched at the bottom of Admin.
+    "old_strategy_shown": False,
+
     # DP (Depository Participant) charge CDSL/your broker debits per scrip
     # per day you sell -- state_db.close_trade() auto-logs this as a
     # cash_flows entry every real exit (any path: rebalance sell, gap-down

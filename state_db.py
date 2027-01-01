@@ -230,6 +230,15 @@ CREATE TABLE IF NOT EXISTS strategy_config (
     value TEXT NOT NULL
 );
 
+-- Shares in the one Zerodha account that belong to a second strategy (Breakout).
+-- positions/trades hold the account total per stock; the rest belongs to Momentum 500.
+CREATE TABLE IF NOT EXISTS strategy_holdings (
+    strategy TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    qty INTEGER NOT NULL,
+    PRIMARY KEY (strategy, symbol)
+);
+
 -- Kite Connect credentials. Singleton row. api_key/api_secret are stored
 -- plaintext -- unlike dashboard_auth's password, these must be recoverable
 -- (Kite's OAuth exchange needs the real api_secret value), so this is a
@@ -716,6 +725,7 @@ def reconciled_positions(held_symbols: set[str],
                 "UPDATE positions SET status = 'closed', closed_date = ?, "
                 "exit_price = ?, realized_pnl = ? WHERE id = ?",
                 (today, exit_price, realized_pnl, row["id"]))
+            conn.execute("DELETE FROM strategy_holdings WHERE symbol = ?", (row["symbol"],))
             newly_closed.append((row["symbol"], exit_price))
     conn.commit()
     remaining = conn.execute(
@@ -748,6 +758,24 @@ def close_position(symbol: str, exit_price: float | None) -> None:
         "UPDATE positions SET status = 'closed', closed_date = ?, "
         "exit_price = ?, realized_pnl = ? WHERE id = ?",
         (dt.date.today().isoformat(), exit_price, realized_pnl, row["id"]))
+    conn.execute("DELETE FROM strategy_holdings WHERE symbol = ?", (symbol,))
+    conn.commit()
+    conn.close()
+
+
+def get_strategy_holdings(strategy: str) -> dict[str, int]:
+    conn = get_conn()
+    rows = conn.execute("SELECT symbol, qty FROM strategy_holdings WHERE strategy = ? AND qty > 0", (strategy,)).fetchall()
+    conn.close()
+    return {r["symbol"]: int(r["qty"]) for r in rows}
+
+
+def set_strategy_holding(strategy: str, symbol: str, qty: int) -> None:
+    conn = get_conn()
+    if qty > 0:
+        conn.execute("INSERT OR REPLACE INTO strategy_holdings (strategy, symbol, qty) VALUES (?, ?, ?)", (strategy, symbol, int(qty)))
+    else:
+        conn.execute("DELETE FROM strategy_holdings WHERE strategy = ? AND symbol = ?", (strategy, symbol))
     conn.commit()
     conn.close()
 
