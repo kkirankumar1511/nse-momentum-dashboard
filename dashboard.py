@@ -49,6 +49,7 @@ import breakout_page
 import value_page
 import momentum_live
 import momentum_page
+import investments_page
 import kite_client
 import live_rebalance as lr
 import notify
@@ -1202,6 +1203,8 @@ COLUMN_LABELS = {
     "have": "You have", "target": "Strategy has", "filled": "Filled", "time": "Time",
     "momentum_500": "Portfolio update", "momentum_500_filings": "Company filings",
     "momentum_500_orders": "Momentum 500 orders", "breakout_orders": "Breakout orders", "value_orders": "Value orders",
+    # All investments page
+    "where": "Where", "held_in": "Held in", "size": "Size", "fund": "Fund", "invested": "Invested",
     # Value page
     "split": "Split", "large": "Large", "mid": "Mid", "small": "Small",
     "pe": "P/E", "pb": "P/B", "cheap": "Cheapness", "priced_on": "Valued on",
@@ -9375,6 +9378,10 @@ def page_breakout():
     breakout_page.render(_ov_table_html, _ov_csv_download)
 
 
+def page_investments():
+    investments_page.render(_ov_table_html, _ov_csv_download)
+
+
 def page_value():
     value_page.render(_ov_table_html, _ov_csv_download)
 
@@ -9386,6 +9393,7 @@ def page_value():
 page_cockpit_p = st.Page(page_cockpit, title="Positional Dashboard", icon="🏠")
 page_momentum_500_p = st.Page(page_momentum_500, title="Momentum 500", icon="🚀")
 page_breakout_p = st.Page(page_breakout, title="Breakout", icon="📈")
+page_investments_p = st.Page(page_investments, title="All investments", icon="🧺")
 page_value_p = st.Page(page_value, title="Value", icon="🏷️")
 page_screener_p = st.Page(page_screener, title="Screener", icon="🔍")
 page_live_rebalance_p = st.Page(page_live_rebalance, title="Live Rebalance", icon="📡")
@@ -9472,6 +9480,7 @@ with st.sidebar:
 
     st.markdown('<p class="ov-side-label">Trading</p>', unsafe_allow_html=True)
     st.page_link(page_intraday_dashboard_p)
+    st.page_link(page_investments_p)
     st.page_link(page_momentum_500_p)
     st.page_link(page_breakout_p)
     st.page_link(page_value_p)
@@ -9614,7 +9623,7 @@ with st.container(key="ov-topbar"):
     if st.button("Sync", key="ov_sync"):
         st.rerun()
 
-nav = st.navigation([page_momentum_500_p, page_breakout_p, page_value_p, page_positions_trade_p,
+nav = st.navigation([page_investments_p, page_momentum_500_p, page_breakout_p, page_value_p, page_positions_trade_p,
                     *([page_cockpit_p, page_live_rebalance_p, page_screener_p, page_rebalance_history_p,
                        page_backtest_p] if _old_shown() else []),
                     page_fundamentals_p, page_tradebook_p, page_job_log_p, page_admin_p, page_ledger_p, page_guide_p,
