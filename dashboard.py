@@ -8761,7 +8761,7 @@ def _guide_portfolios():
                 '<li><b>Nothing to do</b> is the normal result on most days.</li></ul></div></div>', unsafe_allow_html=True)
     st.markdown(_guide_section("💰", "blue", "Money and SIP", anchor="g-money", subtitle="Set in Admin, or on any portfolio\'s page.")
                 + '<div class="guide-card"><ul><li><b>Add money</b> to Zerodha on any day, any amount. The evening update finds it.</li>'
-                '<li><b>Who gets it:</b> Momentum 500, unless you give Breakout or Value a share. A share works only while that portfolio is switched on.</li>'
+                '<li><b>Who gets it:</b> Momentum 500, unless you give Breakout or Value a share. While that portfolio is switched off, its share waits as cash.</li>'
                 '<li><b>Move money</b> between portfolios at any time. Only cash can move, and it happens at the evening update.</li>'
                 '<li><b>Take money out:</b> it comes out of Momentum 500.</li></ul></div></div>', unsafe_allow_html=True)
 

@@ -478,8 +478,8 @@ def order_cash(log: list[dict]) -> dict[str, float]:
 
 def find_new_money(state: dict, nxt: dt.date, now: dt.datetime) -> str | None:
     """Evening check: cash in Zerodha that the strategies' own orders do not explain is money the user
-    added. Any amount, any day. Saved from the next trading day, and in the ledger. While a side strategy is on,
-    its chosen share goes to its own deposits; the rest, and all withdrawals, to state["deposits"].
+    added. Any amount, any day. Saved from the next trading day, and in the ledger. A side strategy's
+    chosen share goes to its own deposits; the rest, and all withdrawals, to state["deposits"].
     Cash that is missing must stay missing for 3 evenings: sale money can arrive a day late."""
     if not any(enabled(s) for s in ALL) or now.time() < mp.CLOSE_READY or now.date() >= nxt:
         return None
@@ -525,10 +525,10 @@ def _credit(state: dict, nxt: dt.date, st: Strategy, amount: float) -> None:
 
 
 def new_money_shares() -> dict[Strategy, float]:
-    """Percent of newly added money for each side strategy; 0 while it is switched off. Never above 100 in all."""
+    """Percent of newly added money for each side strategy. While one is switched off its part waits as cash. Never above 100 in all."""
     out, left = {}, 100.0
     for s in SIDES:
-        want = float(state_db.get_strategy_value(s.share, 0) or 0) if enabled(s) else 0.0
+        want = float(state_db.get_strategy_value(s.share, 0) or 0)
         out[s] = min(left, max(0.0, want))
         left -= out[s]
     return out

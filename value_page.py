@@ -24,7 +24,7 @@ def next_step(v: dict, on: bool) -> tuple[str, str]:
         return "ov-alert-info", ("No money is given to Value yet, so it only practises. To start: open Money and SIP below, "
                                  "move an amount here, then switch it on in Settings.")
     if not on:
-        return "", "Value has money but is switched off, so it places no orders. Switch it on in Settings."
+        return "", "Value's money waits as cash because it is switched off. Switch it on in Settings when you want it to start buying."
     return p.next_step(v)
 
 

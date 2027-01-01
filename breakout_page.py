@@ -26,7 +26,7 @@ def next_step(v: dict, on: bool) -> tuple[str, str]:
         return "ov-alert-info", ("No money is given to Breakout yet, so it only watches. To start: open Money and SIP below, "
                                  "move an amount here, then switch it on in Settings.")
     if not on:
-        return "", "Breakout has money but is switched off, so it buys nothing. Switch it on in Settings."
+        return "", "Breakout's money waits as cash because it is switched off. Switch it on in Settings when you want it to start buying."
     if v["orders"]:
         sells = sum(o["action"] == "SELL" for o in v["orders"])
         buys = len(v["orders"]) - sells

@@ -178,9 +178,9 @@ def money(k: str, table_html) -> None:
 """)
     cols = st.columns([2] * len(ml.SIDES) + [1], vertical_alignment="bottom")
     old = {s: int(ml.state_db.get_strategy_value(s.share, 0) or 0) for s in ml.SIDES}
-    new = {s: c.number_input(f"New money to {s.name} (%)", 0, 100, old[s], 5, key=f"{k}_share_{s.id}", disabled=not ml.enabled(s),
-                             help=f"The rest goes to Momentum 500. Works while {s.name} is switched on.") for s, c in zip(ml.SIDES, cols)}
-    used = sum(new[s] for s in ml.SIDES if ml.enabled(s))
+    new = {s: c.number_input(f"New money to {s.name} (%)", 0, 100, old[s], 5, key=f"{k}_share_{s.id}",
+                             help=f"The rest goes to Momentum 500. While {s.name} is switched off, its part waits as cash.") for s, c in zip(ml.SIDES, cols)}
+    used = sum(new.values())
     if cols[-1].button("Save shares", key=f"{k}_share_save", disabled=new == old or used > 100):
         ml.state_db.update_strategy_config({s.share: int(n) for s, n in new.items()})
         st.rerun()
@@ -188,8 +188,7 @@ def money(k: str, table_html) -> None:
         st.error("The shares add up to more than 100%.")
     off = [s.name for s in ml.SIDES if not ml.enabled(s)]
     if off:
-        st.caption(f"{' and '.join(off)} {'is' if len(off) == 1 else 'are'} switched off and get{'s' if len(off) == 1 else ''} no new money. "
-                   "Momentum 500 gets it instead.")
+        st.caption(f"{' and '.join(off)} {'is' if len(off) == 1 else 'are'} switched off. Money given there waits as cash, and no other portfolio uses it.")
     try:
         state = mp.load_state()
     except FileNotFoundError:

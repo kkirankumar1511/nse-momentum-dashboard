@@ -203,9 +203,10 @@ def symbols_needed() -> set[str]:
     return {s for b in st["books"].values() for s in b.get("held", [])}
 
 
-def evening(n500: dict, prices: dict, last, nxt, bench=None, now=None) -> dict:
+def evening(n500: dict, prices: dict, last, nxt, bench=None, now=None, enabled=True) -> dict:
     """Values the stocks at month ends, replays each portfolio and saves the view. n500 = Momentum 500's
-    state (members, filings, sectors and the money given to this portfolio)."""
+    state (members, filings, sectors and the money given to this portfolio). Money given while it is switched
+    off waits as cash: the portfolio starts at the first evening it is on, with everything given until then."""
     st, notes = load_state(), []
     days = prices["NIFTY MIDCAP 150"].index
     days = days[(days.dayofweek < 5) & (days <= last)]
@@ -215,11 +216,15 @@ def evening(n500: dict, prices: dict, last, nxt, bench=None, now=None) -> dict:
     st["books"].setdefault("practice", dict(start=nxt, capital=PRACTICE, deposits={}, fills=[], held=[]))
     given = {d: a for d, a in sorted((n500.get("value_deposits") or {}).items()) if a}
     extra = 0.0
+    parked = round(sum(given.values()), 2)
     if given:
-        first = min(given)
-        b = st["books"].setdefault("real", dict(start=dt.date.fromisoformat(first), capital=given[first], deposits={}, fills=[], held=[]))
         extra = round(given.get(str(nxt), 0.0), 2)
-        b["capital"], b["deposits"] = given[first], {d: a for d, a in given.items() if d != first}
+        if "real" not in st["books"] and enabled and parked > 0:
+            st["books"]["real"] = dict(start=nxt, capital=parked, deposits={}, fills=[], held=[])
+        if "real" in st["books"]:
+            b, parked = st["books"]["real"], 0.0
+            b["capital"] = round(sum(a for d, a in given.items() if d <= str(b["start"])), 2)
+            b["deposits"] = {d: a for d, a in given.items() if d > str(b["start"])}
     lost = {s for b in st["books"].values() for s in b["held"]} - set(close)
     if lost:
         raise RuntimeError(f"No prices for stocks held: {', '.join(sorted(lost))}. Nothing saved.")
@@ -248,13 +253,16 @@ def evening(n500: dict, prices: dict, last, nxt, bench=None, now=None) -> dict:
                st["splits"], st["face"])
     v = views.get("real") or dict(views["practice"], value=0.0, base=0.0, cash=0.0, paid=0.0, capital=0.0, holdings=[], orders=[], targets={},
                                   ours=[], stops={}, prices={}, fills=[], curve=[], benchmark=None, deposits=[], waiting_money=0.0, moved=0.0)
-    if "real" in views:
+    if parked > 0:
+        here = round(sum(a for d, a in given.items() if d <= str(last.date())), 2)
+        v.update(base=parked, value=here, cash=here, paid=here)
+    if "real" in views or parked > 0:
         v["deposits"] = [dict(date=d, amount=a) for d, a in sorted(given.items(), reverse=True)]
-        if not last.date() >= st["books"]["real"]["start"]:      # the money counts from the next trading day
+        if "real" in views and not last.date() >= st["books"]["real"]["start"]:      # the money counts from the next trading day
             v.update(value=0.0, cash=0.0, paid=0.0, benchmark=None, curve=[])
     picks = [{**{k: p_[k] for k in ("rank", "symbol", "price", "ret_6m", "ret_12m", "below_high", "sector")}, "cheap": p_["fundamentals"],
               "pe": 1 / r["ey"].get(p_["symbol"], np.nan), "pb": 1 / r["by"].get(p_["symbol"], np.nan)} for p_ in views["practice"]["picks"]]
-    v.update(has_money="real" in views, notes=[n for n in notes if n], new_money=extra, picks=picks, priced_on=str(st["cheap"].index[-1].date()),
+    v.update(has_money="real" in views or parked > 0, notes=[n for n in notes if n], new_money=extra, picks=picks, priced_on=str(st["cheap"].index[-1].date()),
              valued=int(st["cheap"].iloc[-1].notna().sum()), practice=views["practice"], practice_monthly=float(other))
     save_view(v)
     return v

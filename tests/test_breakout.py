@@ -165,7 +165,7 @@ assert abs(state["deposits"]["2027-01-07"] - 4000) < 5 and abs(state["breakout_d
 ml.set_enabled(False, BRK)
 b.cash += 5000
 ml.find_new_money(state, *eve(7))
-assert abs(state["deposits"]["2027-01-08"] - 5000) < 5      # off: everything to Momentum 500
+assert abs(state["deposits"]["2027-01-08"] - 4000) < 5 and abs(state["breakout_deposits"]["2027-01-08"] - 1000) < 5      # off: its part waits
 ml.set_enabled(True, BRK)
 
 # Moving money: once, only free cash, in both directions, and the total never changes.

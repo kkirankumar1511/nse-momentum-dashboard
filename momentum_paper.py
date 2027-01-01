@@ -378,7 +378,7 @@ def update(kite, refetch=False, now=None, progress_cb=None):
         print(f"Breakout update failed: {state['breakout_error']}", flush=True)
     state["value_error"] = None
     try:
-        value_paper.evening(state, prices, last, nxt, bench, now)
+        value_paper.evening(state, prices, last, nxt, bench, now, momentum_live.enabled(momentum_live.VAL))
     except Exception as e:
         state["value_error"] = f"{type(e).__name__}: {e}"
         print(f"Value update failed: {state['value_error']}", flush=True)

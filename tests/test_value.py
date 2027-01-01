@@ -67,13 +67,13 @@ def n500(**kw):
     return dict(members={"2024-01-01": S}, filings=filings, sector={s: "ABC"[i % 3] for i, s in enumerate(S)}, shares=dict.fromkeys(S, 1e7), **kw)
 
 
-def evenings(first, last, prices=PRICES, state=None, new=True):
+def evenings(first, last, prices=PRICES, state=None, new=True, on=True):
     """Runs every evening from first to last. Returns the last view."""
     if new:
         shutil.rmtree(vp.DIR, ignore_errors=True)
         vp.save_state(vp.new_state())
     for d in D[(D >= first) & (D <= last)]:
-        v = vp.evening(state or n500(), {s: x[:d].copy() for s, x in prices.items()}, d, mp.next_trading_day(d.date()), now=dt.datetime(2027, 1, 1))
+        v = vp.evening(state or n500(), {s: x[:d].copy() for s, x in prices.items()}, d, mp.next_trading_day(d.date()), now=dt.datetime(2027, 1, 1), enabled=on)
     return v
 
 
@@ -128,6 +128,18 @@ v = evenings("2027-02-01", "2027-02-26", state=given, new=False)
 assert v["paid"] == 300000 and {d["amount"] for d in v["deposits"]} == {200000.0, 100000.0} and v["value"] > 250000
 assert vp.symbols_needed() >= {h["symbol"] for h in v["holdings"]}
 json.dumps(v, allow_nan=True)
+# Money given while it is switched off only waits. Switched on, it starts with all of it and today's list.
+wait = n500(value_deposits={"2027-01-05": 30000.0, "2027-02-01": 20000.0})
+v = evenings("2026-12-31", "2027-02-10", state=n500(value_deposits={"2027-01-05": 30000.0}), on=False)
+v = evenings("2027-02-11", "2027-02-11", state=wait, new=False, on=False)
+assert "real" not in vp.load_state()["books"] and not v["holdings"] and not v["orders"] and not v["targets"] and not v["fills"]
+assert v["has_money"] and v["base"] == v["value"] == v["cash"] == v["paid"] == 50000 and len(v["deposits"]) == 2
+v = evenings("2027-02-12", "2027-02-12", state=wait, new=False)
+b_ = vp.load_state()["books"]["real"]
+assert b_["capital"] == 50000 and not b_["deposits"] and b_["start"] > dt.date(2027, 2, 12) and v["base"] == 50000 and not v["fills"]
+wait["value_deposits"]["2027-03-01"] = 5000.0
+v = evenings("2027-02-15", "2027-03-31", state=wait, new=False)
+assert v["paid"] == 55000 and v["holdings"] and all(h["entry_date"] > "2027-02-12" for h in v["holdings"])
 # The comparison version leaves out companies with a low or missing score; the main one does not look at it.
 ch = pd.DataFrame([[90.0, 90.0, 90.0, np.nan]], [pd.Timestamp("2026-12-31")], list("ABCD"))
 sc = pd.DataFrame([[70.0, 60.0, 80.0], [60.0, 90.0, 90.0]], [pd.Timestamp("2026-12-01"), pd.Timestamp("2027-01-01")], list("ABD"))
@@ -198,7 +210,7 @@ assert (state["deposits"], state["breakout_deposits"], state["value_deposits"]) 
 state_db.update_strategy_config({BRK.share: 80, VAL.share: 50})
 assert ml.new_money_shares() == {BRK: 80, VAL: 20}
 ml.set_enabled(False, BRK)
-assert ml.new_money_shares() == {BRK: 0, VAL: 50}
+assert ml.new_money_shares() == {BRK: 80, VAL: 20}      # its part waits as cash
 ml.set_enabled(True, BRK)
 
 # Money moves between any two; the total never changes, and only free cash moves.
