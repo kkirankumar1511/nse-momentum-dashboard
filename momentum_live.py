@@ -38,6 +38,7 @@ FILL_WAIT = 20        # seconds to wait for a market order to fill
 AUTO_UNTIL = dt.time(15, 0)
 MAX_BUY = 0.15        # automatic orders: one buy above this share of the portfolio is held back
 NEW_MONEY = 500.0     # unexplained cash below this is charges and rounding
+MAX_FUND_MOVE = 0.02  # a cash fund gain above this share between two checks is a split or a wrong price
 TRADE_COST = 0.0012   # taxes and charges per side, share of the amount
 RETRY_DAYS = 7        # automatic orders: how long an unfilled order is tried again
 _LOCK = threading.Lock()
@@ -488,9 +489,12 @@ def find_new_money(state: dict, nxt: dt.date, now: dt.datetime) -> str | None:
     have, flows = spendable(), {k: a for s in ALL for k, a in order_cash(order_log(5000, s)).items()}
     m = state.get("money")
     if m is None:
-        state["money"] = dict(expected=have, done=flows, low=0, day=str(now.date()))
+        state["money"] = dict(expected=have, done=flows, low=0, day=str(now.date()), fund=_fund_now(state, have))
         return None
-    m = dict(m, expected=m["expected"] + sum(flows.values()) - sum(m["done"].values()), done=flows)
+    old, fund = m.get("fund"), _fund_now(state, have)
+    gain = fund_gain(old, fund)
+    m = dict(m, expected=m["expected"] + sum(flows.values()) - sum(m["done"].values()) + gain, done=flows, fund=fund)
+    _credit_gain(state, nxt, gain, old)
     state["money"] = m
     extra = have - m["expected"]
     if abs(extra) < NEW_MONEY:
@@ -516,6 +520,44 @@ def find_new_money(state: dict, nxt: dt.date, now: dt.datetime) -> str | None:
     if not any(d >= since and abs(a - extra) <= max(NEW_MONEY, abs(extra) * 0.02) for d, a in state_db.get_capital_flows()):
         state_db.record_cash_flow(str(now.date()), round(extra, 2), "Found in the evening check: money " + ("added" if extra > 0 else "taken out"))
     return None
+
+
+def _fund_now(state: dict, have: float) -> dict:
+    """Tonight's cash fund units and price, and whose cash it is. The next evening measures the gain from here."""
+    qty, worth = lr.get_cash_sweep_holding() if config.STRATEGY.get("cash_sweep_enabled", False) else (0, 0.0)
+    cash = {s.id: side_cash(s, state) for s in SIDES}
+    return dict(qty=qty, worth=worth, log=len(state_db.get_cash_sweep_log()),
+                cash={M500.id: max(0.0, have - sum(cash.values())), **cash})
+
+
+def fund_gain(old: dict | None, fund: dict) -> float:
+    """What the cash fund earned between two evening checks. Interest, not money the user added."""
+    if not old:
+        return 0.0
+    qty, worth = fund["qty"], fund["worth"]
+    new = state_db.get_cash_sweep_log().head(max(0, fund["log"] - old["log"]))      # newest first
+    side = new["action"].map({"buy": 1, "sell": -1}).fillna(0) if len(new) else 0
+    if len(new) and old["qty"] + int((side * new["qty"]).sum()) == qty:
+        gain = worth - old["worth"] - float((side * new["amount"]).sum())
+    else:       # nothing traded, or units traded by hand: only those held all the time
+        gain = min(qty, old["qty"]) * (worth / qty - old["worth"] / old["qty"]) if qty and old["qty"] else 0.0
+    most = MAX_FUND_MOVE * max(worth, old["worth"])
+    return round(gain, 2) if abs(gain) <= most else 0.0     # more than that is a split or a wrong price
+
+
+def _credit_gain(state: dict, nxt: dt.date, gain: float, old: dict | None) -> None:
+    """Shares the cash fund's gain by whose cash was in it. It joins each strategy's cash like a deposit, and is
+    remembered in state["fund_gain"] so that the pages show it as profit (mp.gain_is_profit)."""
+    total = sum((old or {}).get("cash", {}).values())
+    if not gain:
+        return
+    parts = {s: round(gain * old["cash"].get(s.id, 0.0) / total, 2) if total > 0 else 0.0 for s in SIDES}
+    parts[M500] = round(gain - sum(parts.values()), 2)
+    for s, part in parts.items():
+        if part:
+            _credit(state, nxt, s, part)
+            mine = state.setdefault("fund_gain", {}).setdefault(s.id, {})
+            mine[str(nxt)] = round(mine.get(str(nxt), 0.0) + part, 2)
 
 
 def _credit(state: dict, nxt: dt.date, st: Strategy, amount: float) -> None:

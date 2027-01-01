@@ -289,6 +289,32 @@ def view(state, result, plan, orders, nxt, last, notes, bench=None, now=None, ru
         notes=notes)
 
 
+def gain_is_profit(v: dict, state: dict, sid: str, bench=None) -> None:
+    """The cash fund's gains reach a portfolio like deposits. Takes them out of the money put in, the list of
+    additions and the Nifty comparison, so that they show as profit."""
+    gains = {d: a for d, a in sorted((state.get("fund_gain") or {}).get(sid, {}).items()) if a}
+    v["fund_gain"] = round(sum(gains.values()), 2)
+    if not gains:
+        return
+    def less(row, day):
+        row["paid"] -= sum(a for d, a in gains.items() if d <= day)
+        if row.get("benchmark") is not None and bench is not None:
+            at = lambda d: float(bench.asof(pd.Timestamp(d)))
+            row["benchmark"] -= sum(a * at(day) / at(d) for d, a in gains.items() if d <= day)
+    for c in v["curve"]:
+        less(c, c["date"])
+    if v["paid"]:
+        less(v, v["next_open"] if sid == "breakout" else v["data_to"])      # Breakout counts money from the evening it is found
+    rows = {r["date"]: r["amount"] for r in v["deposits"]}
+    v["deposits"] = [dict(date=d, amount=round(a - gains.get(d, 0.0), 2)) for d, a in rows.items() if abs(a - gains.get(d, 0.0)) >= 0.01]
+    tonight = gains.get(v["next_open"], 0.0)
+    v["new_money"] = round(v["new_money"] - tonight, 2)
+    v["late_gain"] = tonight if v["base"] != v["value"] else 0.0       # in base already, in value from the next trading day
+    if v.get("waiting_money"):
+        bought = next_trading_day(dt.date.fromisoformat(v["next_open"]).replace(day=1) - dt.timedelta(days=1))
+        v["waiting_money"] = max(0.0, v["waiting_money"] - sum(a for d, a in gains.items() if str(bought) < d <= v["next_open"]))
+
+
 def size_classes(mk, members, day) -> dict[str, str]:
     """{symbol: large, mid or small} by the value of freely traded shares: ranks 1-100 and 101-250 of the NIFTY 500
     members, then the rest. A stock outside the index is placed by the same two cut-offs."""
@@ -369,6 +395,7 @@ def update(kite, refetch=False, now=None, progress_cb=None):
     bench = bench["close"] if bench is not None else None
     v = view(state, result, plan, orders, nxt, last, notes, bench, now)
     v["sizes"] = size_classes(plan[3], members, last)
+    gain_is_profit(v, state, "momentum500", bench)
     save_view(v)
     state["breakout_error"] = None
     try:    # a problem here must never stop Momentum 500

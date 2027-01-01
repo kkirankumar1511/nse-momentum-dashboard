@@ -264,6 +264,7 @@ def evening(n500: dict, prices: dict, last, nxt, bench=None, now=None, enabled=T
               "pe": 1 / r["ey"].get(p_["symbol"], np.nan), "pb": 1 / r["by"].get(p_["symbol"], np.nan)} for p_ in views["practice"]["picks"]]
     v.update(has_money="real" in views or parked > 0, notes=[n for n in notes if n], new_money=extra, picks=picks, priced_on=str(st["cheap"].index[-1].date()),
              valued=int(st["cheap"].iloc[-1].notna().sum()), practice=views["practice"], practice_monthly=float(other))
+    mp.gain_is_profit(v, n500, "value", bench)
     save_view(v)
     return v
 

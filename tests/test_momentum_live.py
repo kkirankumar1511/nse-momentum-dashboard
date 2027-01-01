@@ -381,4 +381,67 @@ assert b.hold["AAA"] == 0 and "AAA" not in state_db.get_open_positions()
 # Day before the weekly check's buys: spare cash stays free. Midweek it is parked.
 assert ml.buying_may_follow(dt.date(2027, 1, 8)) and not ml.buying_may_follow(dt.date(2027, 1, 6))
 assert ml.buying_may_follow(dt.date(2027, 3, 31))
+
+# 20. What the cash fund earns is profit, not new money, and goes to the strategies whose cash was in it.
+clean()
+state_db.get_conn().execute("DELETE FROM cash_sweep_log").connection.commit()
+px = dict(PX)
+b = Broker(20000, {}, px).install()
+ml.set_enabled(True)
+state = {"capital": 15000.0, "breakout_deposits": {"2027-01-04": 2000.0}, "value_deposits": {"2027-01-04": 3000.0}}
+mp.save_state(state)
+flows0 = len(state_db.get_capital_flows())
+look = lambda d: ml.find_new_money(state, mp.next_trading_day(dt.date(2027, 1, d)), eve(d))
+look(4)
+ml.park_cash(dt.datetime(2027, 1, 5, 9, 20))
+assert b.hold["LIQUIDCASE"] == 190
+look(5)
+assert "fund_gain" not in state and "deposits" not in state      # bought at today's price: nothing earned yet
+px["LIQUIDCASE"] = 101.0
+look(6)
+look(6)     # a second update the same evening adds nothing
+assert state["fund_gain"] == {"breakout": {"2027-01-07": 19.0}, "value": {"2027-01-07": 28.5}, "momentum500": {"2027-01-07": 142.5}}, state
+assert state["deposits"] == {"2027-01-07": 142.5} and ml.side_cash(ml.BRK, state) == 2019 and ml.side_cash(ml.VAL, state) == 3028.5
+assert len(state_db.get_capital_flows()) == flows0
+# Units sold during the day count at their sale price; new money on the same day is still found in full.
+px["LIQUIDCASE"] = 101.5
+q = b.hold["LIQUIDCASE"]
+lr.ensure_cash_for_buys(11000)
+sold = q - b.hold["LIQUIDCASE"]
+assert sold > 0
+b.cash += 5000
+px["LIQUIDCASE"] = 102.0
+look(7)
+got = sum(g["2027-01-08"] for g in state["fund_gain"].values())
+assert abs(got - (sold * .5 + (q - sold) * 1.0)) < .02, got
+assert abs(sum(state[s.deposits].get("2027-01-08", 0) for s in ml.ALL) - got - 5000) < .02 and len(state_db.get_capital_flows()) == flows0 + 1
+# Many small gains never add up to new money. A loss is shared too.
+for d, p in zip((8, 11, 12, 13, 14, 15), (102.9, 103.8, 104.7, 105.6, 106.5, 105.5)):
+    px["LIQUIDCASE"] = p
+    look(d)
+assert len(state_db.get_capital_flows()) == flows0 + 1 and sum(g["2027-01-18"] for g in state["fund_gain"].values()) < 0
+# Units bought by hand are not a gain; a split or a wrong price is not one either.
+b.hold["LIQUIDCASE"] += 10
+b.cash -= 1055
+before = str(state["fund_gain"])
+look(18)
+assert str(state["fund_gain"]) == before
+assert ml.fund_gain(None, {}) == 0
+assert ml.fund_gain(dict(qty=100, worth=10000.0, log=0, cash={}), dict(qty=100, worth=5000.0, log=0)) == 0
+# State files saved before this existed: the first evening only takes a note.
+del state["money"]["fund"]
+px["LIQUIDCASE"] = 105.6
+look(19)
+assert str(state["fund_gain"]) == before and state["money"]["fund"]["qty"] == b.hold["LIQUIDCASE"]
+# On the pages it is profit: not in the money put in, the additions or the new money.
+import investments_page
+s20 = {"fund_gain": {"momentum500": {"2027-01-05": 30.0, "2027-01-07": 20.0}}}
+v = dict(data_to="2027-01-06", next_open="2027-01-07", value=15030.0, base=20050.0, paid=15030.0, benchmark=None, new_money=5020.0, waiting_money=5050.0,
+         curve=[dict(date="2027-01-04", paid=15000.0, benchmark=None), dict(date="2027-01-06", paid=15030.0, benchmark=None)],
+         deposits=[dict(date="2027-01-07", amount=5020.0), dict(date="2027-01-05", amount=30.0)])
+mp.gain_is_profit(v, s20, "momentum500")
+assert v["paid"] == 15000 and [c["paid"] for c in v["curve"]] == [15000, 15000] and v["new_money"] == 5000 and v["fund_gain"] == 50
+assert v["deposits"] == [dict(date="2027-01-07", amount=5000.0)] and v["waiting_money"] == 5000
+r = investments_page.summary([("Momentum 500", v)], [], [])[0]
+assert r["money_put_in"] == 20000 and r["worth_now"] == 20050, r
 print("all momentum_live checks passed")

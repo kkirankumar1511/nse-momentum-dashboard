@@ -56,6 +56,11 @@ b = st["books"]["real"]
 f = [(r["action"], r["symbol"], r["reason"]) for r in b["fills"]]
 assert f[0][:2] == ("BUY", "D") and ("SELL", "D", "False breakout") in f and "A" in b["pos"] and "B" not in st["cross"], f
 assert abs(b["cash"] + sum(p["qty"] * x.F[-1, x.ix[s]] for s, p in b["pos"].items()) - b["curve"][-1][1]) < 1e-6
+# The cash fund's gain is in the value, not in the money put in.
+b["flows"]["2026-07-01"] = 40.0
+v = dict(bp.book_view(b, x, x.C.shape[0] - 1, dt.date(2026, 12, 31), None), next_open="2026-12-31", data_to="2026-12-30", new_money=0.0)
+mp.gain_is_profit(v, {"fund_gain": {"breakout": {"2026-07-01": 40.0}}}, "breakout")
+assert v["paid"] == 100000 and len(v["deposits"]) == 1 and v["curve"][-1]["paid"] == 100000 and v["late_gain"] == 0, v["paid"]
 # Switched off: nothing is bought. Low score: nothing is bought.
 assert not play(*mk, may=False)[0]["books"]["real"]["fills"]
 D, C, H, V, score = mk

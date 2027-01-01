@@ -457,6 +457,8 @@ def evening(n500: dict, prices: dict, last, nxt, kite=None, enabled=False, bench
     save_state(st)
     v = view(st, x, i, nxt, notes, bench, now)
     v["new_money"] = extra
+    import momentum_paper as mp
+    mp.gain_is_profit(v, n500, "breakout", bench)
     save_view(v)
     return v
 

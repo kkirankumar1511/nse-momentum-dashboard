@@ -165,7 +165,7 @@ def money(k: str, table_html) -> None:
         if not v:
             return dict(strategy=name, money_put_in=0.0, worth_now=0.0, in_cash=0.0)
         late = v["base"] - v["value"]      # money found or moved this evening, counted from the next trading day
-        return dict(strategy=name, money_put_in=v["paid"] + late, worth_now=v["base"], in_cash=v["cash"] + late)
+        return dict(strategy=name, money_put_in=v["paid"] + late - v.get("late_gain", 0.0), worth_now=v["base"], in_cash=v["cash"] + late)
     st.markdown(table_html(pd.DataFrame([row(s.name, load(s.path("view.json"))) for s in ml.ALL]), sym_cols=["strategy"],
                            num_fmt={c: "₹{:,.0f}" for c in ("money_put_in", "worth_now", "in_cash")}), unsafe_allow_html=True)
     st.markdown("""

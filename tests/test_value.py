@@ -233,3 +233,13 @@ assert vp.alert({**a, "orders": [dict(action="BUY", symbol="ITC", qty=2, price=4
 for m in (vp, ml.bp):
     shutil.rmtree(m.DIR, ignore_errors=True)
 print("all value checks passed")
+
+# The cash fund's gain is profit here too, waiting or invested.
+g = n500(value_deposits={"2027-01-05": 30000.0, "2027-01-12": 50.0}, fund_gain={"value": {"2027-01-12": 50.0}})
+v = evenings("2026-12-31", "2027-01-11", state=g, on=False)
+assert v["new_money"] == 0 and v["base"] == 30050 and v["value"] == v["paid"] == 30000 and v["late_gain"] == 50, v["paid"]
+v = evenings("2027-01-12", "2027-01-20", state=g, new=False, on=False)
+assert v["value"] == v["base"] == 30050 and v["paid"] == 30000 and [d["amount"] for d in v["deposits"]] == [30000.0] and v["fund_gain"] == 50
+v = evenings("2027-01-21", "2027-02-26", state=g, new=False)
+assert v["paid"] == 30000 and all(c["paid"] == 30000 for c in v["curve"]) and len(v["deposits"]) == 1
+print("value: cash fund gain checks passed")

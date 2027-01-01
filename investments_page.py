@@ -30,7 +30,7 @@ def summary(views: list[tuple[str, dict | None]], stocks: list[dict], funds: lis
     """One row per place: money put in, worth now, gain and share of everything."""
     rows = []
     for name, v in views:
-        late = v["base"] - v["value"] if v else 0.0      # found this evening, counted from the next trading day
+        late = v["base"] - v["value"] - v.get("late_gain", 0.0) if v else 0.0      # found this evening, counted from the next trading day
         rows.append(dict(strategy=name, where="Zerodha", money_put_in=v["paid"] + late if v else 0.0, worth_now=v["base"] if v else 0.0))
     for name, r in (("Groww stocks", stocks), ("Groww mutual funds", funds)):
         rows.append(dict(strategy=name, where="Groww", money_put_in=sum(x["invested"] for x in r), worth_now=sum(x["value"] for x in r)))
