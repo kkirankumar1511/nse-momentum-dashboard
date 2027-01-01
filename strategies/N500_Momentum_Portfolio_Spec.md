@@ -246,3 +246,11 @@ Breakout above a 2y+ old peak: 13/25 then 8/30, 2014-18 3/58: no edge alone, wit
 Top 5 CAN SLIM vs NIFTY 500 over 2 years, entries Jun 2023-Dec 2024: ahead in 6 of 7 (overlapping, short history).
 Shortlist 24 Dec 2026 (recipe + last two quarters + cash flow + D/E < 1 + trailing PE < 50, filter chosen after seeing data):
 ACE, EMCURE, KALYANKJIL, PRIVISCL, CEMPRO, APARINDS. Breakout watch: CUB. Scripts: multi.py, multi2.py, today3.py.
+
+### Exits and daily multi-year breakout test (1 Jan 2027)
+Exits on CAN SLIM / quality growth picks (multi_exit.py): every price stop lowered the average gain in all 4 periods; "sell when
+yearly profit falls >10%" matched holding in 3 of 4. Money after an exit earned 0%.
+Breakout (brk.py): close above a peak 2y+ old, bought next open, 309 events 2014-26, vs average mid/small cap bought the same day.
+1 year: 1.02 v 1.04 (2014-18), 1.39 v 1.28 (2019-21), 1.43 v 1.35 (2022-23), 1.02 v 1.03 (2024-26). 3 years: 1.11 v 1.13, 2.00 v 2.25, 1.54 v 1.64.
+Volume 2x/4x, strong market, profit +15%, shallow base: no consistent gain. Base 5y+: 1.53 v 1.35, 1.70 v 1.48, 0.99 v 1.06 over 1 year, but
+only 10/24/20 events. Price exits lowered the average and raised the loss rate. No version beat the average stock in every period.
