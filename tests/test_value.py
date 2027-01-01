@@ -29,6 +29,8 @@ assert vp.per_share(f, "2026-05-10") == (8.0, 24.0)          # published that ev
 assert vp.per_share(f, "2026-05-31", [("2026-08-01", 0.5)]) == (5.0, 25.0)        # a split after the filing
 assert vp.per_share(f, "2026-05-31", [("2026-05-01", 0.5)]) == (10.0, 50.0)       # a split before it
 assert np.isnan(vp.per_share(f, "2028-01-01")[0]) and np.isnan(vp.per_share(f, "2020-01-01")[0])      # too old, none yet
+late = dict(taxonomy="general", bs_years=[year("2026-03-31", "2026-05-10", equity=None), year("2023-03-31", "2023-05-10", equity=300.0)])
+assert vp.per_share(late, "2026-05-31")[0] == 10.0 and np.isnan(vp.per_share(late, "2026-05-31")[1])      # a book value three years old is not used
 bank = dict(taxonomy="banking", bs_years=[dict(period_end="2026-03-31", known_as_of=pd.Timestamp("2026-05-01"), pat=200.0, bank_capital=20.0, total_equity=1000.0)])
 assert vp.per_share(bank, "2026-06-01", face=[("2000-01-01", 2.0), ("2026-06-15", 1.0)]) == (20.0, 100.0)
 r = pd.DataFrame(dict(ey=[.10, .05, .02, -.01, .03, .2], by=[.5, .4, np.nan, .9, .1, 1]), index=list("ABCDEZ"))

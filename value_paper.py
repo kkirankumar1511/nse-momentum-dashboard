@@ -34,6 +34,7 @@ RULES = {**mp.RULES, "weights": "equal", "fund_min": CHEAP_MIN, "atr_trail": 6.0
 MONTHLY = {**RULES, "atr_trail": 4.0, "drift": 0.25, "hold_until_stop": False}    # the comparison: cheapness checked every month
 PRACTICE = 500_000.0
 FILING_DAYS = 550                      # older results do not count
+BOOK_DAYS = 740                        # a missing book value may come from results up to two years before
 FACE_URL = "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"
 LENDERS = "banking"
 MIN_VALUED = 250                       # fewer means the filings are broken: keep last month's list
@@ -81,7 +82,7 @@ def per_share(filing: dict, day, splits=(), face=()) -> tuple[float, float]:
         return np.nan, np.nan
     known = pd.Timestamp(a["known_as_of"])
     pat, eps = _num(a, "pat"), _num(a, "eps_basic")
-    if filing.get("taxonomy") == LENDERS:       # banks do not report it in the filing: profit / (capital / face value)
+    if filing.get("taxonomy") == LENDERS and not np.isfinite(eps):       # banks do not report it in the filing: profit / (capital / face value)
         fv = [v for d, v in face if pd.Timestamp(d) <= known]
         cap = _num(a, "bank_capital")
         eps = pat * fv[-1] / cap if fv and cap > 0 else np.nan
@@ -92,7 +93,9 @@ def per_share(filing: dict, day, splits=(), face=()) -> tuple[float, float]:
             eps *= f
     eq = _num(a, "total_equity")
     if not eq > 0:
-        old = [y for y in sorted(rows, key=lambda y: pd.Timestamp(y["known_as_of"])) if _num(y, "total_equity") > 0]
+        since = pd.Timestamp(a["period_end"]) - pd.Timedelta(days=BOOK_DAYS)
+        old = [y for y in sorted(rows, key=lambda y: pd.Timestamp(y["known_as_of"]))
+               if _num(y, "total_equity") > 0 and pd.Timestamp(y["period_end"]) >= since]
         eq = _num(old[-1], "total_equity") if old else np.nan
     return eps, (eps * eq / pat if pat and eq > 0 else np.nan)
 
