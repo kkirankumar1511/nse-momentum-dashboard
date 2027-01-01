@@ -664,7 +664,7 @@ def sweep_idle_cash(cfg: dict | None = None) -> dict | None:
     # Held-back cash just gets swept the next run instead of lost.
     CASH_SWEEP_BUFFER = 1000.0
     import momentum_live
-    available_cash -= momentum_live.keep_free()   # Breakout can buy on any morning
+    available_cash -= momentum_live.keep_free()   # money for orders still to be placed today
     qty_to_buy = int(max(available_cash - CASH_SWEEP_BUFFER, 0) // ltp) if ltp > 0 else 0
     if qty_to_buy <= 0:
         return None

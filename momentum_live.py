@@ -153,15 +153,19 @@ def money_for(st: Strategy) -> float:
     return min(total, b) if st is BRK else max(0.0, total - b)
 
 
-def keep_free() -> float:
-    """Cash kept out of the cash fund so that Breakout can buy three stocks on any morning."""
-    cash = breakout_cash() if enabled(BRK) else 0.0
-    if not cash:
-        return 0.0
-    try:
-        return min(cash, 3 * _view(BRK)["value"] / bp.POSITIONS)
-    except (FileNotFoundError, KeyError):
-        return cash
+def keep_free(day: dt.date | None = None) -> float:
+    """Cash the cash fund must leave alone: what both strategies still have to buy today. Units bought this
+    morning cannot be sold again today, so one strategy must not park the money the other is about to use."""
+    need = 0.0
+    for st in (M500, BRK):
+        try:
+            v = _view(st) if enabled(st) else None
+        except FileNotFoundError:
+            continue
+        if v and v["next_open"] == str(day or dt.date.today()) and v["targets"]:
+            own = own_quantities(st)
+            need += sum(max(0, q - own.get(s, 0)) * v["prices"].get(s, 0.0) for s, q in v["targets"].items())
+    return need * 1.03
 
 
 def open_orders() -> list[str]:

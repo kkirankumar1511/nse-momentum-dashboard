@@ -1,6 +1,7 @@
 """Breakout engine, its money and its orders next to Momentum 500, with a fake broker and a throwaway database.
 Run: python tests/test_breakout.py"""
 import datetime as dt
+import json
 import os
 import sys
 
@@ -109,6 +110,15 @@ ml.set_enabled(True, BRK)
 ml.execute(v, None, now=DAY, st=BRK)
 assert not b.sent      # switched on, but no money given
 
+# The cash fund leaves the money for today's open orders alone, and only that.
+b = fresh(20000, {}, given=5000)
+json.dump(t.view({"CCC": 2, "AAA": 5}, [], {"CCC": 1000.0}), open(BRK.path("view.json"), "w"))
+assert abs(ml.keep_free(DAY.date()) - 2500 * 1.03) < 1 and ml.keep_free(dt.date(2027, 1, 5)) == 0
+state_db.set_strategy_holding("breakout", "CCC", 2)
+b.hold["CCC"] = 2
+assert abs(ml.keep_free(DAY.date()) - 500 * 1.03) < 1
+state_db.set_strategy_holding("breakout", "CCC", 0)
+
 # Each can spend only its own money.
 b = fresh(20000, {}, given=3000)
 assert ml.money_for(M500) == 17000 and ml.money_for(BRK) == 3000
@@ -178,7 +188,6 @@ c = t.Clock(dt.datetime(2027, 1, 4, 9, 20))
 c.on = []
 t.NOW[0] = c.now
 with open(BRK.path("view.json"), "w") as f:
-    import json
     json.dump(t.view({"CCC": 1}, [("CCC", 1)], {"CCC": 1000.0}), f)
 assert not ml.auto_on(BRK)
 ml.auto_run(c.now, c.wait, BRK)

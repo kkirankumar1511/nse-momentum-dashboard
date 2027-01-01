@@ -359,3 +359,10 @@ removed: 21.4/-15.8. Known limits: scores cover 235 of 500 members in Jul 2019 (
   buys 15.8; bigger new buys 17.7-17.8; top up held stocks 17.0-17.3; NIFTY 500 10.0. About 40% stays idle. The differences are
   too small to add a rule, so the tested rule stays: new money waits as cash and each new stock gets 10% of the total.
 - The old F&O strategy is hidden (`old_strategy_shown`, bottom of Admin); its scan and gap check then do nothing.
+
+### Where to park idle cash (1 Jan 2027)
+Momentum 500 holds 36% cash on average (fully in cash 29% of days, 24 spells, median 24 trading days). 2018-26, before tax, return / worst fall:
+no parking 19.2/-18.0; liquid fund 21.5/-17.5; arbitrage fund 21.5/-17.5; gold 24.1/-31.7; Parag Parikh Flexi Cap 24.0/-32.2;
+HDFC Flexi Cap 21.7/-39.0; Nifty 50 22.2/-38.4. Keep the liquid ETF (LIQUIDCASE, 5.0% in 2026). Breakout: 43% idle on average, parking all
+of it is worth about 3 points a year at 6%; keeping three buys free only half of that, and only one buy in 7.5 years would have been short.
+So `keep_free()` leaves only the money for today's open orders.
