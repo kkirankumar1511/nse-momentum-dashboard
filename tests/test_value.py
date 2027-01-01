@@ -128,6 +128,18 @@ v = evenings("2027-02-01", "2027-02-26", state=given, new=False)
 assert v["paid"] == 300000 and {d["amount"] for d in v["deposits"]} == {200000.0, 100000.0} and v["value"] > 250000
 assert vp.symbols_needed() >= {h["symbol"] for h in v["holdings"]}
 json.dumps(v, allow_nan=True)
+# The comparison version leaves out companies with a low or missing score; the main one does not look at it.
+ch = pd.DataFrame([[90.0, 90.0, 90.0, np.nan]], [pd.Timestamp("2026-12-31")], list("ABCD"))
+sc = pd.DataFrame([[70.0, 60.0, 80.0], [60.0, 90.0, 90.0]], [pd.Timestamp("2026-12-01"), pd.Timestamp("2027-01-01")], list("ABD"))
+assert vp.sound_only(ch, sc).iloc[0].fillna(-1).tolist() == [90.0, 0.0, 0.0, -1.0]
+low = evenings("2026-12-31", "2027-02-26", state=n500(scores=pd.DataFrame(10.0, [pd.Timestamp("2026-12-01")], S)))
+assert low["practice_monthly"] == vp.PRACTICE and low["practice"]["holdings"]
+# Size classes: by rank among the members, with a stock outside the index placed by the same cut-offs.
+import types
+caps = pd.Series({f"M{i}": 1000.0 - i for i in range(300)} | {"OUT": 950.5, "NEW": np.nan})
+z = mp.size_classes(types.SimpleNamespace(mcap=pd.DataFrame([caps], [D[0]])), [f"M{i}" for i in range(300)], D[0])
+assert (z["M0"], z["M99"], z["M100"], z["M249"], z["M250"], z["OUT"]) == ("large", "large", "mid", "mid", "small", "large") and "NEW" not in z
+assert mp.size_classes(types.SimpleNamespace(mcap=pd.DataFrame([caps], [D[0]])), ["M1"], D[0]) == {}
 # Broken filings: nothing is saved for that month.
 try:
     evenings("2026-12-31", "2027-01-01", state=dict(n500(), filings={s: filings[s] for s in S[:4]}))

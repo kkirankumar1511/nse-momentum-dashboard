@@ -129,6 +129,10 @@ def render(table_html, csv_download, view_path=None, now=None):
         p._real_account(v, table_html, csv_download, now, ml.BRK, "brk")
 
     b = v["practice"]
+    with st.container(border=True, key="ov-card-brk-sizes"):
+        p._title("Large, mid and small companies", colour="var(--ov-blue)")
+        p.size_split(table_html, [("Money in stocks held", v["holdings"], "value"), ("Money in practice stocks", b["holdings"], "value"),
+                                  ("Signals", v["signals"], None), ("Waiting for volume", v["watch"], None), ("Close to the old high", v["near"], None)])
     with st.expander(f"Practice run, no real money: {p.rupees(bp.PRACTICE)} from {p.day(b['start'])} is now {p.rupees(b['value'])}"):
         st.caption("Follows the same rules with pretend money, so you can judge the strategy before giving it real money.")
         for o in b["orders"]:
@@ -149,5 +153,5 @@ def render(table_html, csv_download, view_path=None, now=None):
 - **Otherwise:** sold after 250 trading days, about one year. No other stop.
 - **After a sale:** the same stock is not bought again for 60 trading days.
 
-In the backtest (July 2019 to December 2026) this made about 21% a year with a worst fall of 15%. The rules were chosen on those same years, so plan on 13 to 17% a year and a fall of 20 to 28%.
+In the backtest over ten years (December 2016 to December 2026) this made about 10% a year before tax, or 13% with interest on idle cash, with a worst fall of 26%. The NIFTY 500 made 13% without dividends. From December 2016 to June 2019 it lost money. An earlier, higher figure came from incomplete company results. Best used as practice for now.
 """)

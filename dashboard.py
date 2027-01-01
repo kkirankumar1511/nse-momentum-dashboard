@@ -1203,6 +1203,7 @@ COLUMN_LABELS = {
     "momentum_500": "Portfolio update", "momentum_500_filings": "Company filings",
     "momentum_500_orders": "Momentum 500 orders", "breakout_orders": "Breakout orders", "value_orders": "Value orders",
     # Value page
+    "split": "Split", "large": "Large", "mid": "Mid", "small": "Small",
     "pe": "P/E", "pb": "P/B", "cheap": "Cheapness", "priced_on": "Valued on",
     # Breakout page
     "above_pct": "Above old high", "to_go_pct": "Still to rise", "high_date": "Old high from", "age": "Years old",

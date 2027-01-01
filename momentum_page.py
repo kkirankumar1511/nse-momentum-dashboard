@@ -318,6 +318,25 @@ def _real_account(v, table_html, csv_download, now, s: ml.Strategy = ml.M500, k=
             csv_download(df, f"{k}_real_order_log")
 
 
+def size_split(table_html, rows: list[tuple[str, list, str | None]], sizes: dict | None = None) -> None:
+    """How much is in large, mid and small companies. rows: (label, stocks, column to add up or None to count them)."""
+    sizes = sizes if sizes is not None else (load() or {}).get("sizes")
+    rows = [r for r in rows if r[1]]
+    if not sizes or not rows:
+        return
+    out = []
+    for label, stocks, col in rows:
+        part = dict.fromkeys(("large", "mid", "small"), 0.0)
+        for s in stocks:
+            if s["symbol"] in sizes:
+                part[sizes[s["symbol"]]] += s[col] if col else 1
+        total = sum(part.values()) or 1
+        out.append(dict(split=label, **{k: f"{x / total * 100:.0f}%" if col else f"{x:.0f}" for k, x in part.items()}))
+    st.markdown(table_html(pd.DataFrame(out)), unsafe_allow_html=True)
+    st.caption("Large: the 100 biggest companies of the NIFTY 500 by freely traded shares. Mid: 101 to 250. Small: the rest. "
+               "For information, no rule uses it.")
+
+
 def value_chart(curve: list, start: str, key: str) -> None:
     c = pd.DataFrame(curve)
     if len(c) < 2:
@@ -435,6 +454,10 @@ def render(table_html, csv_download, view_path=None, now=None):
                 "rank": "{:.0f}", "price": "₹{:,.2f}", "ret_6m": "{:+.0f}%", "ret_12m": "{:+.0f}%",
                 "below_high": "{:.1f}%", "fundamentals": "{:.0f}"}), unsafe_allow_html=True)
             csv_download(p, "n500_picks")
+    if v.get("sizes"):
+        with st.container(border=True, key="ov-card-n500-sizes"):
+            _title("Large, mid and small companies", colour="var(--ov-blue)")
+            size_split(table_html, [("Money in stocks held", v["holdings"], "value"), ("Strongest stocks today", v["picks"], None)], v["sizes"])
 
     with st.expander(f"Trade history ({len(v['fills'])})"):
         f = pd.DataFrame(v["fills"])

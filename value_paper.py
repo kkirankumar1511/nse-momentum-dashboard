@@ -14,6 +14,7 @@ Rules (strategies/N500_Momentum_Portfolio_Spec.md):
 """
 from __future__ import annotations
 
+import copy
 import csv
 import datetime as dt
 import io
@@ -29,17 +30,19 @@ import momentum_paper as mp
 
 DIR = os.path.join("cache", "value")
 CHEAP_MIN = 60.0                       # cheapest 40% of the sector
+SOUND_MIN = 65.0                       # fundamental score asked for in the comparison
 RULES = {**mp.RULES, "weights": "equal", "fund_min": CHEAP_MIN, "atr_trail": 6.0, "drift": 99.0, "sip_topup": False,
          "hold_until_stop": True}
-MONTHLY = {**RULES, "atr_trail": 4.0, "drift": 0.25, "hold_until_stop": False}    # the comparison: cheapness checked every month
+MONTHLY = {**RULES, "atr_trail": 4.0, "drift": 0.25, "hold_until_stop": False}    # the comparison: cheapness checked every month, sound companies only
 PRACTICE = 500_000.0
 FILING_DAYS = 550                      # older results do not count
 BOOK_DAYS = 740                        # a missing book value may come from results up to two years before
 FACE_URL = "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"
 LENDERS = "banking"
 MIN_VALUED = 250                       # fewer means the filings are broken: keep last month's list
-PLANNING = ("In the backtest this made about 19% a year from July 2019 to December 2026, but only 12% a year in the last five years, "
-            "with a worst fall of 23%. The rules were chosen on those same years, so plan on 10 to 14% a year and a fall of 22 to 28%.")
+PLANNING = ("In the backtest over ten years (December 2016 to December 2026) this made about 17% a year before tax, but 13% in the last five years, "
+            "with a worst fall of 24%. It was behind the NIFTY 500 from December 2016 to June 2019, and the rules were chosen on later years, "
+            "so plan on 10 to 14% a year and a fall of 22 to 28%. The comparison version made about 18% in both spans.")
 
 
 def _path(name):
@@ -172,6 +175,18 @@ def add_months(st: dict, n500: dict, close: pd.DataFrame, notes: list) -> None:
         st["cheap"] = pd.concat([st["cheap"], row.to_frame(d).T]).sort_index()
 
 
+def sound_only(cheap: pd.DataFrame, scores: pd.DataFrame | None, least=SOUND_MIN) -> pd.DataFrame:
+    """Cheapness rows with 0 for companies whose fundamental score of that day is too low or missing."""
+    if scores is None or scores.empty:
+        return cheap
+    out = {}
+    for d, row in cheap.iterrows():
+        k = scores.index.searchsorted(d, side="right") - 1
+        s = scores.iloc[max(k, 0)].reindex(row.index)       # before the first saved score: the first one
+        out[d] = row.where((s >= least) | row.isna(), 0.0)
+    return pd.DataFrame(out).T
+
+
 # ---------------------------------------------------------------- the evening run
 
 def _book(n500: dict, st: dict, b: dict) -> dict:
@@ -223,8 +238,11 @@ def evening(n500: dict, prices: dict, last, nxt, bench=None, now=None) -> dict:
         orders = [f for f in plan[2]["fills"] if f["date"] == pd.Timestamp(nxt)]
         views[name] = mp.view(s, res, plan, orders, nxt, last, [], bench, now, RULES)
     p = st["books"]["practice"]
-    other = mp.run(_book(n500, st, p), prices, p["start"], p["capital"], rules=MONTHLY, built=today)[2]["worth"].iloc[-1] \
-        if last.date() >= p["start"] else p["capital"]
+    other = p["capital"]
+    if last.date() >= p["start"]:
+        scored = copy.copy(today[0])
+        scored.fund = sound_only(st["cheap"], n500.get("scores"))
+        other = mp.run(_book(n500, st, p), prices, p["start"], p["capital"], rules=MONTHLY, built=(scored, *today[1:]))[2]["worth"].iloc[-1]
     save_state(st)
     r = ratios(n500["filings"], close.ffill().loc[last], n500["members"][max(n500["members"])], last + pd.Timedelta(days=1),
                st["splits"], st["face"])

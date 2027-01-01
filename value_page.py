@@ -108,9 +108,13 @@ def render(table_html, csv_download, view_path=None, now=None):
         p._real_account(v, table_html, csv_download, now, ml.VAL, "val")
 
     b = v["practice"]
+    with st.container(border=True, key="ov-card-val-sizes"):
+        p._title("Large, mid and small companies", colour="var(--ov-blue)")
+        p.size_split(table_html, [("Money in stocks held", v["holdings"], "value"), ("Money in practice stocks", b["holdings"], "value"),
+                                  ("Top of the list today", v["picks"], None)])
     with st.expander(f"Practice run, no real money: {p.rupees(vp.PRACTICE)} from {p.day(b['start'])} is now {p.rupees(b['value'])}"):
         st.caption("Follows the same rules with pretend money, so you can judge the strategy before giving it real money. "
-                   f"The other version, which also sells stocks that are no longer cheap or strong, is at {p.rupees(v['practice_monthly'])}.")
+                   f"The other version buys only stocks with a fundamental score of 65 or more and sells them once they are no longer cheap or strong. It is at {p.rupees(v['practice_monthly'])}.")
         for o in b["orders"]:
             st.caption(f"Next open: {o['action']} {o['symbol']} {o['qty']} at about {p.rupees(o['price'])}")
         _holdings(table_html, csv_download, b, "val_practice_holdings")

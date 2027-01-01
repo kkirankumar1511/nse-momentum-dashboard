@@ -289,6 +289,17 @@ def view(state, result, plan, orders, nxt, last, notes, bench=None, now=None, ru
         notes=notes)
 
 
+def size_classes(mk, members, day) -> dict[str, str]:
+    """{symbol: large, mid or small} by the value of freely traded shares: ranks 1-100 and 101-250 of the NIFTY 500
+    members, then the rest. A stock outside the index is placed by the same two cut-offs."""
+    cap = mk.mcap.loc[day].dropna()
+    own = cap.reindex(members).dropna().sort_values(ascending=False)
+    if len(own) < 250:
+        return {}
+    a, b = own.iloc[99], own.iloc[249]
+    return {s: "large" if c >= a else "mid" if c >= b else "small" for s, c in cap.items()}
+
+
 def save_view(v: dict) -> None:
     tmp = _path("view.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
@@ -356,7 +367,9 @@ def update(kite, refetch=False, now=None, progress_cb=None):
                                 value=float(result[2]["worth"].iloc[-1]) if result else state["capital"])) + "\n")
     notes = [n for n in notes if n]
     bench = bench["close"] if bench is not None else None
-    save_view(view(state, result, plan, orders, nxt, last, notes, bench, now))
+    v = view(state, result, plan, orders, nxt, last, notes, bench, now)
+    v["sizes"] = size_classes(plan[3], members, last)
+    save_view(v)
     state["breakout_error"] = None
     try:    # a problem here must never stop Momentum 500
         breakout_paper.evening(state, prices, last, nxt, kite, momentum_live.enabled(momentum_live.BRK), bench, now, progress_cb)
