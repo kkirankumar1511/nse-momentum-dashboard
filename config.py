@@ -401,7 +401,11 @@ _STRATEGY_DEFAULTS = {
     "breakout_live_enabled": False,
     "breakout_auto_orders": False,
     "breakout_new_money_pct": 0,     # share of money added to Zerodha that goes to Breakout
-    "strategy_moves": [],            # money to move between the two at the next evening update
+    # Value portfolio (value_paper.py): the same arrangement.
+    "value_live_enabled": False,
+    "value_auto_orders": False,
+    "value_new_money_pct": 0,
+    "strategy_moves": [],            # money to move between portfolios at the next evening update
 
     # The older F&O strategy. Off: its pages and settings are hidden and its scheduled
     # scan and gap check do nothing. Switched at the bottom of Admin.

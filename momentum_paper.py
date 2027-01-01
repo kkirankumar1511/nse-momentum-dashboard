@@ -167,11 +167,11 @@ def month_check(day: dt.date) -> dt.date:
     return end
 
 
-def run(state, prices, start, capital, planned_for=None):
-    mk, exposure, idx = build(state, prices, planned_for)
+def run(state, prices, start, capital, planned_for=None, rules=RULES, built=None):
+    mk, exposure, idx = built or build(state, prices, planned_for)
     e, trades, s = simulate(mk, str(start), str(mk.C.index[-1].date()), exposure=exposure,
                             capital=capital, start_flat=True, deposits=deposits(state),
-                            sip_topup=True, sell_fee=SELL_FEE, **RULES)
+                            sell_fee=SELL_FEE, **{"sip_topup": True, **rules})
     return e, trades, s, mk, exposure, idx
 
 
@@ -221,7 +221,7 @@ class NotReady(RuntimeError):
     """Today's closing prices are not published yet."""
 
 
-def view(state, result, plan, orders, nxt, last, notes, bench=None, now=None) -> dict:
+def view(state, result, plan, orders, nxt, last, notes, bench=None, now=None, rules=RULES) -> dict:
     """Everything the dashboard page shows, as plain values."""
     _, _, s2, mk, exposure, idx = plan
     s = result[2] if result else dict(holdings={}, flows={}, fills=[], cash=float(state["capital"]))
@@ -236,7 +236,7 @@ def view(state, result, plan, orders, nxt, last, notes, bench=None, now=None) ->
     held = []
     for sym, h in s["holdings"].items():
         p = float(mk.F.at[last, sym])
-        stop = max(h["peak"], p) - RULES["atr_trail"] * float(mk.atr.at[last, sym])
+        stop = max(h["peak"], p) - rules["atr_trail"] * float(mk.atr.at[last, sym])
         held.append(dict(symbol=sym, qty=round(h["qty"]), entry_date=str(h["entry"].date()), entry=float(h["px"]),
                          price=p, value=h["qty"] * p, weight_pct=h["qty"] * p / value * 100,
                          pnl=h["qty"] * (p - h["px"]), pnl_pct=(p / h["px"] - 1) * 100,
@@ -245,10 +245,10 @@ def view(state, result, plan, orders, nxt, last, notes, bench=None, now=None) ->
     todo = [dict(action="BUY" if f["qty"] > 0 else "SELL", symbol=f["symbol"], qty=round(abs(f["qty"])),
                  price=float(f["price"]), amount=float(abs(f["qty"]) * f["price"]),
                  reason=WHY.get(f["reason"], "Top-up" if f["symbol"] in before else "New pick")) for f in orders]
-    r = mk.ranked(last, {"score": "M", "fund_min": RULES["fund_min"], "min_price": 20.0, "min_turnover": 10e7,
+    r = mk.ranked(last, {"score": "M", "fund_min": rules["fund_min"], "min_price": 20.0, "min_turnover": 10e7,
                          "sector_min": None, "sector_blend": 0.0, "hi52_blend": 0.0})
     fund = state["scores"].loc[:last].iloc[-1] if len(state["scores"].loc[:last]) else pd.Series(dtype=float)
-    top = [x for x in r.index if mk.hi52.at[last, x] >= RULES["hi52_buy"]][:RULES["positions"]]
+    top = [x for x in r.index if mk.hi52.at[last, x] >= rules["hi52_buy"]][:rules["positions"]]
     picks = [dict(rank=i + 1, symbol=x, price=float(mk.F.at[last, x]), ret_6m=float(mk.r6.at[last, x]) * 100,
                   ret_12m=float(mk.r12.at[last, x]) * 100, below_high=(1 - float(mk.hi52.at[last, x])) * 100,
                   fundamentals=float(fund.get(x, np.nan)), sector=(state.get("sector") or {}).get(x, ""))
@@ -262,8 +262,8 @@ def view(state, result, plan, orders, nxt, last, notes, bench=None, now=None) ->
         b = units * b
     check = week_check(nxt)
     dep = state.get("deposits") or {}
-    moved = round(sum(m["moved"] * (-1 if m["to"] == "breakout" else 1)
-                      for m in state.get("moves_done", []) if m["date"] == str(nxt)), 2)
+    moved = round(sum(m["moved"] * (1 if m["to"] == "momentum500" else -1) for m in state.get("moves_done", [])
+                      if m["date"] == str(nxt) and "momentum500" in (m["to"], m.get("from", "momentum500"))), 2)
     bought = next_trading_day(nxt.replace(day=1) - dt.timedelta(days=1))   # this month's buying day
     return dict(
         run=(now or dt.datetime.now()).isoformat(timespec="seconds"), data_to=str(last.date()),
@@ -275,7 +275,7 @@ def view(state, result, plan, orders, nxt, last, notes, bench=None, now=None) ->
         next_month_check=str(month_check(nxt)), base=value + float(s2["flows"].get(pd.Timestamp(nxt), 0.0)),
         targets={x: round(h["qty"]) for x, h in s2["holdings"].items()},
         ours=sorted({f["symbol"] for f in s2["fills"]}),
-        stops={x: float(mk.F.at[last, x] - RULES["atr_trail"] * mk.atr.at[last, x]) for x in s2["holdings"]}, start=str(state["start"]),
+        stops={x: float(mk.F.at[last, x] - rules["atr_trail"] * mk.atr.at[last, x]) for x in s2["holdings"]}, start=str(state["start"]),
         prices={o["symbol"]: o["price"] for o in todo} | {h["symbol"]: h["price"] for h in held}
         | {x: float(mk.F.at[last, x]) for x in s2["holdings"]},
         value=value, paid=float(paid.iloc[-1]), cash=float(s["cash"]),
@@ -306,7 +306,8 @@ def update(kite, refetch=False, now=None, progress_cb=None):
     held = set(state.get("held", []))
     import breakout_paper
     import momentum_live
-    prices, missing = fetch_prices(kite, sorted(set(members) | held | breakout_paper.symbols_needed())
+    import value_paper
+    prices, missing = fetch_prices(kite, sorted(set(members) | held | breakout_paper.symbols_needed() | value_paper.symbols_needed())
                                    + list(INDEX_WEIGHTS) + [BENCHMARK], day,
                                    progress_cb)
     bench = prices.pop(BENCHMARK, None)
@@ -362,6 +363,12 @@ def update(kite, refetch=False, now=None, progress_cb=None):
     except Exception as e:
         state["breakout_error"] = f"{type(e).__name__}: {e}"
         print(f"Breakout update failed: {state['breakout_error']}", flush=True)
+    state["value_error"] = None
+    try:
+        value_paper.evening(state, prices, last, nxt, bench, now)
+    except Exception as e:
+        state["value_error"] = f"{type(e).__name__}: {e}"
+        print(f"Value update failed: {state['value_error']}", flush=True)
     return state, result, plan, orders, nxt, last, notes
 
 
@@ -423,7 +430,7 @@ def alert(v: dict) -> tuple[str, str] | None:
     elif v["new_money"] < 0:
         lines.append(f"Rs.{-v['new_money']:,.0f} left the account; the plan is smaller now.")
     if v.get("moved"):
-        lines.append(f"Rs.{abs(v['moved']):,.0f} was moved {'from' if v['moved'] > 0 else 'to'} Breakout.")
+        lines.append(f"Rs.{abs(v['moved']):,.0f} was moved {'into' if v['moved'] > 0 else 'out of'} Momentum 500.")
     if v["next_open"] == v["next_month_check"]:
         lines.append(f"Adding money this month? Have it in Zerodha by 3:30 pm on {day(v['next_month_check'])}. Any amount works.")
     if v["orders"]:
@@ -466,7 +473,8 @@ def scheduled_job(tries=4, wait=600):
         jr["summary"] = f"{len(v['orders'])} orders for {v['next_open']}, market score {v['market_score'] * 100:.0f}%"
         import breakout_paper
         import momentum_live
-        told, brk = [alert(v)], momentum_live.BRK
+        import value_paper
+        told, brk, val = [alert(v)], momentum_live.BRK, momentum_live.VAL
         if out[0]["breakout_error"]:
             jr["summary"] += "; Breakout update FAILED"
             if momentum_live.enabled(brk):
@@ -476,6 +484,15 @@ def scheduled_job(tries=4, wait=600):
             jr["summary"] += f"; Breakout {len(b['orders'])} orders, {len(b['signals'])} signals"
             if momentum_live.enabled(brk):
                 told.append(breakout_paper.alert(b, momentum_live.auto_on(brk)))
+        if out[0]["value_error"]:
+            jr["summary"] += "; Value update FAILED"
+            if momentum_live.enabled(val):
+                told.append(("Value: update failed", out[0]["value_error"][:300]))
+        else:
+            b = momentum_live._view(val)
+            jr["summary"] += f"; Value {len(b['orders'])} orders"
+            if momentum_live.enabled(val):
+                told.append(value_paper.alert(b, momentum_live.auto_on(val)))
         for a in filter(None, told):
             try:
                 push(*a)

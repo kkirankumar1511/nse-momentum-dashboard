@@ -160,65 +160,70 @@ def switches(s: ml.Strategy, k: str, busy=False) -> None:
 
 
 def money(k: str, table_html) -> None:
-    """Money of both strategies, where new money goes, and moving money between them."""
-    m, b = load(), load(ml.BRK.path("view.json"))
+    """Money of all portfolios, where new money goes, and moving money between them."""
     def row(name, v):
         if not v:
             return dict(strategy=name, money_put_in=0.0, worth_now=0.0, in_cash=0.0)
         late = v["base"] - v["value"]      # money found or moved this evening, counted from the next trading day
         return dict(strategy=name, money_put_in=v["paid"] + late, worth_now=v["base"], in_cash=v["cash"] + late)
-    st.markdown(table_html(pd.DataFrame([row("Momentum 500", m), row("Breakout", b)]), sym_cols=["strategy"],
+    st.markdown(table_html(pd.DataFrame([row(s.name, load(s.path("view.json"))) for s in ml.ALL]), sym_cols=["strategy"],
                            num_fmt={c: "₹{:,.0f}" for c in ("money_put_in", "worth_now", "in_cash")}), unsafe_allow_html=True)
     st.markdown("""
 **Adding money or a SIP.** Add any amount to Zerodha, on any day. The evening update finds it and saves it in the ledger.
 
 - **Momentum 500** invests it at the next monthly buying, or once the market check passes if it is in cash.
 - **Breakout** keeps it as cash for the next breakouts. Each new stock gets 10% of Breakout's total, so later buys get bigger. Stocks already held are not topped up.
-- **Taking money out:** it comes out of Momentum 500. To take it from Breakout, move it to Momentum 500 first.
+- **Value** uses it at the next monthly buying, for stocks that fill empty places. Stocks already held are not topped up.
+- **Taking money out:** it comes out of Momentum 500. To take it from another portfolio, move it to Momentum 500 first.
 """)
-    on = ml.enabled(ml.BRK)
-    share = int(ml.state_db.get_strategy_value(ml.SHARE, 0) or 0)
-    a, c = st.columns([3, 1], vertical_alignment="bottom")
-    new = a.number_input("Share of new money that goes to Breakout (%)", 0, 100, share, 5, key=f"{k}_share", disabled=not on,
-                         help="The rest goes to Momentum 500. Works while Breakout is switched on.")
-    if c.button("Save share", key=f"{k}_share_save", disabled=not on or new == share):
-        ml.state_db.update_strategy_config({ml.SHARE: int(new)})
+    cols = st.columns([2] * len(ml.SIDES) + [1], vertical_alignment="bottom")
+    old = {s: int(ml.state_db.get_strategy_value(s.share, 0) or 0) for s in ml.SIDES}
+    new = {s: c.number_input(f"New money to {s.name} (%)", 0, 100, old[s], 5, key=f"{k}_share_{s.id}", disabled=not ml.enabled(s),
+                             help=f"The rest goes to Momentum 500. Works while {s.name} is switched on.") for s, c in zip(ml.SIDES, cols)}
+    used = sum(new[s] for s in ml.SIDES if ml.enabled(s))
+    if cols[-1].button("Save shares", key=f"{k}_share_save", disabled=new == old or used > 100):
+        ml.state_db.update_strategy_config({s.share: int(n) for s, n in new.items()})
         st.rerun()
-    if not on:
-        st.caption("Breakout is switched off, so all new money goes to Momentum 500.")
+    if used > 100:
+        st.error("The shares add up to more than 100%.")
+    off = [s.name for s in ml.SIDES if not ml.enabled(s)]
+    if off:
+        st.caption(f"{' and '.join(off)} {'is' if len(off) == 1 else 'are'} switched off and get{'s' if len(off) == 1 else ''} no new money. "
+                   "Momentum 500 gets it instead.")
     try:
         state = mp.load_state()
     except FileNotFoundError:
         state = {}
     with st.form(f"{k}_move"):
-        x, y, z = st.columns([2, 2, 1], vertical_alignment="bottom")
-        way = x.selectbox("Move money", ["Momentum 500 → Breakout", "Breakout → Momentum 500"], key=f"{k}_way")
+        w, x, y, z = st.columns([2, 2, 2, 1], vertical_alignment="bottom")
+        names = {s.name: s for s in ml.ALL}
+        source = names[w.selectbox("Move money from", list(names), key=f"{k}_from")]
+        to = names[x.selectbox("To", list(names), index=1, key=f"{k}_to")]
         amount = y.number_input("Amount (₹)", min_value=0.0, step=1000.0, format="%.0f", key=f"{k}_amount")
         go_ = z.form_submit_button("Move")
-    if go_ and amount > 0:
-        to = ml.BRK if way.endswith("Breakout") else ml.M500
+    if go_ and amount > 0 and source is to:
+        st.error("Choose two different portfolios.")
+    elif go_ and amount > 0:
         try:
-            free = ml.money_for(ml.M500 if to is ml.BRK else ml.BRK) - sum(
-                p["amount"] for p in ml.planned_moves(state) if (p["to"] == "breakout") == (to is ml.BRK))
+            free = ml.free_to_move(source, state)
         except Exception as e:
             st.error(f"Could not read your Zerodha account: {e}")
         else:
             if amount > free:
-                st.error(f"Only {rupees(max(free, 0))} is free to move. Money in stocks cannot move.")
+                st.error(f"Only {rupees(max(free, 0))} of {source.name} is free to move. Money in stocks cannot move.")
             else:
-                ml.plan_move(to, amount, state)
+                ml.plan_move(to, amount, state, source)
                 st.rerun()
+    way = lambda m: " to ".join(s.name for s in ml.ends(m))
     todo = ml.planned_moves(state)
     if todo:
-        st.info("Planned for the next evening update: " + "; ".join(
-            f"{rupees(p['amount'])} to {'Breakout' if p['to'] == 'breakout' else 'Momentum 500'}" for p in todo) + ".")
+        st.info("Planned for the next evening update: " + "; ".join(f"{rupees(m['amount'])} from {way(m)}" for m in todo) + ".")
         if st.button("Cancel planned moves", key=f"{k}_cancel"):
             ml.cancel_moves()
             st.rerun()
     if state.get("moves_done"):
-        st.caption("Moved earlier: " + "; ".join(
-            f"{day(p['date'])} {rupees(p['moved'])} to {'Breakout' if p['to'] == 'breakout' else 'Momentum 500'}"
-            for p in state["moves_done"][::-1][:10]))
+        st.caption("Moved earlier: " + "; ".join(f"{day(m['date'])} {rupees(m['moved'])} from {way(m)}"
+                                                 for m in state["moves_done"][::-1][:10]))
 
 
 def _real_account(v, table_html, csv_download, now, s: ml.Strategy = ml.M500, k="n500"):
@@ -240,7 +245,7 @@ def _real_account(v, table_html, csv_download, now, s: ml.Strategy = ml.M500, k=
                                sym_cols=["symbol"], num_fmt={"qty": "{:.0f}", "filled": "{:.0f}", "price": "₹{:,.2f}"}),
                     unsafe_allow_html=True)
     a, b = st.columns([1, 2], vertical_alignment="bottom")
-    others = s is ml.M500 and b.checkbox("Also sell the stocks that are not part of either strategy", key=f"{k}_others", disabled=busy)
+    others = s is ml.M500 and b.checkbox("Also sell the stocks that are not part of any portfolio", key=f"{k}_others", disabled=busy)
     if a.button("Compare with my account", key=f"{k}_compare", disabled=busy):
         st.session_state[f"{k}_result"] = None
         st.session_state[f"{k}_order_error"] = None

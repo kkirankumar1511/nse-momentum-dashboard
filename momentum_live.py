@@ -1,8 +1,9 @@
-"""Real orders for Momentum 500 and Breakout: approved by a click on the strategy's page or,
-when automatic orders are on, by its morning job (momentum_live.py --auto [breakout]).
+"""Real orders for Momentum 500, Breakout and Value: approved by a click on the strategy's page or,
+when automatic orders are on, by its morning job (momentum_live.py --auto [breakout | value]).
 
-Both share one Zerodha account. Breakout's shares are counted in state_db.strategy_holdings and its
-cash is the money given to it plus and minus its own orders; everything else is Momentum 500's.
+All share one Zerodha account. The shares of the side strategies (Breakout, Value) are counted in
+state_db.strategy_holdings and their cash is the money given to them plus and minus their own orders;
+everything else is Momentum 500's.
 
 Orders are the difference between the real account and the strategy's target
 quantities, worked out again from fresh holdings each time. Running it twice, or
@@ -24,10 +25,11 @@ import live_rebalance as lr
 import momentum_paper as mp
 import nse_holidays
 import state_db
+import value_paper as vp
 
 KEY = "momentum500_live_enabled"
 AUTO = "momentum500_auto_orders"
-SHARE, MOVES = "breakout_new_money_pct", "strategy_moves"
+MOVES = "strategy_moves"
 OPEN, LAST = dt.time(9, 15), dt.time(15, 20)
 SPLIT_GAP = 0.20      # a price this far from the plan may be a split or bonus: do not trade it
 CASH_MARGIN = 1.005   # leave room for the price moving while orders go in
@@ -43,22 +45,35 @@ _LOCK = threading.Lock()
 
 @dataclass(frozen=True)
 class Strategy:
+    id: str         # name in the database and in state files
     name: str
     key: str        # setting: real orders on
     auto: str       # setting: orders without a click
     job: str        # name in the job log
 
     def path(self, name: str) -> str:
-        return bp._path(name) if self is BRK else mp._path(name)
+        return {"breakout": bp, "value": vp}.get(self.id, mp)._path(name)
+
+    @property
+    def deposits(self) -> str:      # key in Momentum 500's state file
+        return "deposits" if self is M500 else f"{self.id}_deposits"
+
+    @property
+    def share(self) -> str:         # setting: percent of new money (side strategies only)
+        return f"{self.id}_new_money_pct"
 
 
-M500 = Strategy("Momentum 500", KEY, AUTO, "momentum_500_orders")
-BRK = Strategy("Breakout", "breakout_live_enabled", "breakout_auto_orders", "breakout_orders")
+M500 = Strategy("momentum500", "Momentum 500", KEY, AUTO, "momentum_500_orders")
+BRK = Strategy("breakout", "Breakout", "breakout_live_enabled", "breakout_auto_orders", "breakout_orders")
+VAL = Strategy("value", "Value", "value_live_enabled", "value_auto_orders", "value_orders")
+SIDES = (BRK, VAL)
+ALL = (M500, *SIDES)
+BY_ID = {s.id: s for s in ALL}
 
 
 @contextlib.contextmanager
 def _only_one():
-    """One set of orders at a time, across the dashboard and both morning jobs."""
+    """One set of orders at a time, across the dashboard and the morning jobs."""
     busy = RuntimeError("Orders are already being placed.")
     if not _LOCK.acquire(blocking=False):
         raise busy
@@ -124,40 +139,48 @@ def real_quantities() -> dict[str, int]:
 
 def own_quantities(st: Strategy, real: dict[str, int] | None = None) -> dict[str, int]:
     """The shares in the account that belong to this strategy."""
-    real = real_quantities() if real is None else real
-    b = {s: min(q, real.get(s, 0)) for s, q in state_db.get_strategy_holdings("breakout").items()}
-    own = b if st is BRK else {s: q - b.get(s, 0) for s, q in real.items()}
+    left = dict(real_quantities() if real is None else real)
+    for side in SIDES:
+        own = {s: min(q, left.get(s, 0)) for s, q in state_db.get_strategy_holdings(side.id).items()}
+        if side is st:
+            break
+        for s, q in own.items():
+            left[s] = left.get(s, 0) - q
+    else:
+        own = left
     return {s: q for s, q in own.items() if q > 0}
 
 
 def booked_quantities(st: Strategy) -> dict[str, int]:
     """Shares this strategy should own by the tradebook. Any difference between the account and the
-    tradebook shows up for both strategies, so neither trades that stock by itself."""
+    tradebook shows up for every strategy, so none trades that stock by itself."""
     real = real_quantities()
     book = {s: int(p["qty"]) for s, p in state_db.get_open_positions().items()}
     own = own_quantities(st, real)
     return {s: own.get(s, 0) - real.get(s, 0) + book.get(s, 0) for s in set(real) | set(book)}
 
 
-def breakout_cash(state: dict | None = None) -> float:
-    """Breakout's money that is not in shares: what it was given, less its buys, plus its sales."""
+def side_cash(st: Strategy, state: dict | None = None) -> float:
+    """A side strategy's money that is not in shares: what it was given, less its buys, plus its sales."""
     try:
-        given = sum(((state or mp.load_state()).get("breakout_deposits") or {}).values())
+        given = sum(((state or mp.load_state()).get(st.deposits) or {}).values())
     except FileNotFoundError:
         given = 0.0
-    return max(0.0, given + sum(order_cash(order_log(5000, BRK)).values()))
+    return max(0.0, given + sum(order_cash(order_log(5000, st)).values()))
 
 
-def money_for(st: Strategy) -> float:
-    total, b = spendable(), breakout_cash()
-    return min(total, b) if st is BRK else max(0.0, total - b)
+def money_for(st: Strategy, state: dict | None = None) -> float:
+    total = spendable()
+    if st is M500:
+        return max(0.0, total - sum(side_cash(s, state) for s in SIDES))
+    return min(total, side_cash(st, state))
 
 
 def keep_free(day: dt.date | None = None) -> float:
-    """Cash the cash fund must leave alone: what both strategies still have to buy today. Units bought this
+    """Cash the cash fund must leave alone: what every strategy still has to buy today. Units bought this
     morning cannot be sold again today, so one strategy must not park the money the other is about to use."""
     need = 0.0
-    for st in (M500, BRK):
+    for st in ALL:
         try:
             v = _view(st) if enabled(st) else None
         except FileNotFoundError:
@@ -279,9 +302,9 @@ def proposal(v: dict, sell_others: bool = False, select=None, st: Strategy = M50
 
 def _book(r: dict, qty: int, price: float, stop: float, st: Strategy = M500) -> None:
     """Keeps the tradebook and ledger in step with a real fill."""
-    if st is BRK:
-        own = state_db.get_strategy_holdings("breakout").get(r["symbol"], 0)
-        state_db.set_strategy_holding("breakout", r["symbol"], own + (qty if r["action"] == "BUY" else -qty))
+    if st is not M500:
+        own = state_db.get_strategy_holdings(st.id).get(r["symbol"], 0)
+        state_db.set_strategy_holding(st.id, r["symbol"], own + (qty if r["action"] == "BUY" else -qty))
     if r["action"] == "SELL":
         state_db.sell_part(r["symbol"], qty, price, f"{st.name}: {r['reason']}")
     elif r["symbol"] in state_db.get_open_positions():
@@ -408,7 +431,7 @@ def execute(v: dict, expected: list[dict] | None, sell_others: bool = False, pro
                                     note=sw.get("error", ""), reason="Release cash for buying"))
                 lr.wait_for_cash(need)   # sale money can take a moment to show up
                 have = lr.cash_available_for_swing(kite_client.get_margins()["equity"]["available"]["live_balance"])
-                if st is BRK or breakout_cash():   # never spend the other strategy's money
+                if st is not M500 or any(side_cash(s) for s in SIDES):   # never spend another strategy's money
                     have = min(have, p["cash"] + sum(e["filled"] * (e["price"] or 0) * (1 - TRADE_COST)
                                                      for e in log if e["action"] == "SELL"))
                 fit = []
@@ -454,15 +477,15 @@ def order_cash(log: list[dict]) -> dict[str, float]:
 
 
 def find_new_money(state: dict, nxt: dt.date, now: dt.datetime) -> str | None:
-    """Evening check: cash in Zerodha that the two strategies' own orders do not explain is money the user
-    added. Any amount, any day. Saved from the next trading day, and in the ledger. While Breakout is on, its
-    chosen share goes to state["breakout_deposits"]; the rest, and all withdrawals, to state["deposits"].
+    """Evening check: cash in Zerodha that the strategies' own orders do not explain is money the user
+    added. Any amount, any day. Saved from the next trading day, and in the ledger. While a side strategy is on,
+    its chosen share goes to its own deposits; the rest, and all withdrawals, to state["deposits"].
     Cash that is missing must stay missing for 3 evenings: sale money can arrive a day late."""
-    if not (enabled() or enabled(BRK)) or now.time() < mp.CLOSE_READY or now.date() >= nxt:
+    if not any(enabled(s) for s in ALL) or now.time() < mp.CLOSE_READY or now.date() >= nxt:
         return None
     if open_orders():
         return "Orders are still open in Zerodha, so new money was not checked."
-    have, flows = spendable(), {**order_cash(order_log(5000)), **order_cash(order_log(5000, BRK))}
+    have, flows = spendable(), {k: a for s in ALL for k, a in order_cash(order_log(5000, s)).items()}
     m = state.get("money")
     if m is None:
         state["money"] = dict(expected=have, done=flows, low=0, day=str(now.date()))
@@ -485,9 +508,10 @@ def find_new_money(state: dict, nxt: dt.date, now: dt.datetime) -> str | None:
             return (f"Rs.{extra:,.0f} extra cash found, but fewer shares than expected of {', '.join(gone)}. "
                     "Not counted as new money until this is cleared up.")
     m.update(expected=have, low=0, day=str(now.date()))
-    part = round(extra * new_money_share() / 100, 2) if extra > 0 else 0.0
-    _credit(state, nxt, M500, round(extra - part, 2))
-    _credit(state, nxt, BRK, part)
+    parts = {s: round(extra * p / 100, 2) for s, p in new_money_shares().items()} if extra > 0 else {}
+    _credit(state, nxt, M500, round(extra - sum(parts.values()), 2))
+    for s, part in parts.items():
+        _credit(state, nxt, s, part)
     since = now.date() - dt.timedelta(days=7)
     if not any(d >= since and abs(a - extra) <= max(NEW_MONEY, abs(extra) * 0.02) for d, a in state_db.get_capital_flows()):
         state_db.record_cash_flow(str(now.date()), round(extra, 2), "Found in the evening check: money " + ("added" if extra > 0 else "taken out"))
@@ -496,13 +520,18 @@ def find_new_money(state: dict, nxt: dt.date, now: dt.datetime) -> str | None:
 
 def _credit(state: dict, nxt: dt.date, st: Strategy, amount: float) -> None:
     if amount:
-        dep = state.setdefault("breakout_deposits" if st is BRK else "deposits", {})
+        dep = state.setdefault(st.deposits, {})
         dep[str(nxt)] = round(dep.get(str(nxt), 0.0) + amount, 2)
 
 
-def new_money_share() -> float:
-    """Percent of newly added money that goes to Breakout; 0 while it is switched off."""
-    return min(100.0, max(0.0, float(state_db.get_strategy_value(SHARE, 0) or 0))) if enabled(BRK) else 0.0
+def new_money_shares() -> dict[Strategy, float]:
+    """Percent of newly added money for each side strategy; 0 while it is switched off. Never above 100 in all."""
+    out, left = {}, 100.0
+    for s in SIDES:
+        want = float(state_db.get_strategy_value(s.share, 0) or 0) if enabled(s) else 0.0
+        out[s] = min(left, max(0.0, want))
+        left -= out[s]
+    return out
 
 
 def planned_moves(state: dict | None = None) -> list[dict]:
@@ -511,10 +540,24 @@ def planned_moves(state: dict | None = None) -> list[dict]:
     return [m for m in state_db.get_strategy_value(MOVES, []) or [] if m["id"] not in done]
 
 
-def plan_move(to: Strategy, amount: float, state: dict | None = None) -> None:
-    """Asks the next evening update to move money from the other strategy to this one."""
+def ends(m: dict) -> tuple[Strategy, Strategy]:
+    """(from, to) of a saved move. Moves saved before Value existed name only the receiver."""
+    to = BY_ID[m["to"]]
+    return BY_ID[m.get("from") or ("momentum500" if to is BRK else "breakout")], to
+
+
+def free_to_move(source: Strategy, state: dict | None = None) -> float:
+    """Cash of a strategy that no planned move has taken yet."""
+    return money_for(source, state) - sum(m["amount"] for m in planned_moves(state) if ends(m)[0] is source)
+
+
+def plan_move(to: Strategy, amount: float, state: dict | None = None, source: Strategy | None = None) -> None:
+    """Asks the next evening update to move money from `source` (Momentum 500, or Breakout when it receives) to this one."""
+    source = source or (BRK if to is M500 else M500)
+    if source is to:
+        raise ValueError("Choose two different portfolios.")
     state_db.update_strategy_config({MOVES: planned_moves(state) + [
-        dict(id=dt.datetime.now().isoformat(), to="breakout" if to is BRK else "momentum500", amount=round(float(amount), 2))]})
+        dict(id=dt.datetime.now().isoformat(), **{"from": source.id}, to=to.id, amount=round(float(amount), 2))]})
 
 
 def cancel_moves() -> None:
@@ -522,21 +565,19 @@ def cancel_moves() -> None:
 
 
 def apply_moves(state: dict, nxt: dt.date, now: dt.datetime) -> list[str]:
-    """Evening: moves planned money between the strategies. Only cash not in shares can move. Finished
+    """Evening: moves planned money between the portfolios. Only cash not in shares can move. Finished
     moves are remembered in the state file, so one can never run twice."""
     todo, notes = planned_moves(state), []
     if not todo or now.time() < mp.CLOSE_READY or now.date() >= nxt:
         return notes
     if open_orders():
         return ["Orders are still open in Zerodha, so no money was moved between the strategies."]
-    total = spendable()
     for m in todo:
-        b = min(total, breakout_cash(state))
-        to, source = (BRK, M500) if m["to"] == "breakout" else (M500, BRK)
-        amount = round(min(m["amount"], max(0.0, total - b) if to is BRK else b), 2)
+        source, to = ends(m)
+        amount = round(min(m["amount"], money_for(source, state)), 2)
         _credit(state, nxt, to, amount)
         _credit(state, nxt, source, -amount)
-        state.setdefault("moves_done", []).append(dict(m, moved=amount, date=str(nxt)))
+        state.setdefault("moves_done", []).append(dict(m, **{"from": source.id}, moved=amount, date=str(nxt)))
         if amount < m["amount"] - 1:
             notes.append(f"Only Rs.{amount:,.0f} of Rs.{m['amount']:,.0f} could be moved to {to.name}: there was no more free cash.")
     return notes
@@ -729,6 +770,6 @@ def main_auto(st: Strategy = M500) -> None:
 if __name__ == "__main__":
     import sys
     if "--auto" in sys.argv:
-        main_auto(BRK if "breakout" in sys.argv else M500)
+        main_auto(next((s for s in SIDES if s.id in sys.argv), M500))
     else:
-        print("Usage: python momentum_live.py --auto [breakout]")
+        print("Usage: python momentum_live.py --auto [breakout | value]")

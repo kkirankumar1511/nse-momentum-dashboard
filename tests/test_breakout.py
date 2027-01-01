@@ -90,7 +90,7 @@ def fresh(cash, hold, given=0.0):
     t.clean()
     bp.DIR = mp.DIR + "_b"
     os.makedirs(bp.DIR)
-    state_db.update_strategy_config({ml.MOVES: [], ml.SHARE: 0})
+    state_db.update_strategy_config({ml.MOVES: [], BRK.share: 0})
     mp.save_state({"breakout_deposits": {"2027-01-04": given}} if given else {})
     return Broker(cash, hold, PX).install()
 
@@ -124,7 +124,7 @@ b = fresh(20000, {}, given=3000)
 assert ml.money_for(M500) == 17000 and ml.money_for(BRK) == 3000
 r = ml.execute(t.view({"AAA": 50}, [("AAA", 50)]), None, now=DAY, st=BRK)
 assert b.hold["AAA"] == 29 and state_db.get_strategy_holdings("breakout") == {"AAA": 29}, b.hold
-assert ml.breakout_cash() < 100 and abs(ml.money_for(M500) - 17000) < 10
+assert ml.side_cash(BRK) < 100 and abs(ml.money_for(M500) - 17000) < 10
 # Both own AAA: Momentum 500 buys and sells only its own shares.
 ml.execute(t.view({"AAA": 20}, [("AAA", 20)]), None, now=DAY)
 assert b.hold["AAA"] == 49 and ml.own_quantities(M500) == {"AAA": 20} and ml.own_quantities(BRK) == {"AAA": 29}
@@ -134,7 +134,7 @@ ml.execute(t.view({}, [], ours=["AAA"]), None, sell_others=True, now=DAY)
 assert b.hold["AAA"] == 29 and ml.proposal(t.view({}, []), True)["rows"] == []      # "sell others" leaves Breakout's stock alone
 ml.execute(t.view({}, [], ours=["AAA"]), None, now=DAY, st=BRK)
 assert b.hold["AAA"] == 0 and not state_db.get_strategy_holdings("breakout") and not state_db.get_open_positions()
-assert 2950 < ml.breakout_cash() < 3000      # charges only
+assert 2950 < ml.side_cash(BRK) < 3000      # charges only
 
 # A split while both hold it: neither trades it by itself until the user confirms.
 b = fresh(20000, {}, given=3000)
@@ -158,7 +158,7 @@ b.cash += 10000
 ml.find_new_money(state, *eve(5))
 assert state["deposits"] == {"2027-01-06": 10000.0} and sum(state["breakout_deposits"].values()) == 3000
 ml.execute(t.view({"AAA": 20}, [("AAA", 20)], nxt="2027-01-06"), None, now=dt.datetime(2027, 1, 6, 9, 25), st=BRK)
-state_db.update_strategy_config({ml.SHARE: 20})
+state_db.update_strategy_config({BRK.share: 20})
 b.cash += 5000
 ml.find_new_money(state, *eve(6))
 assert abs(state["deposits"]["2027-01-07"] - 4000) < 5 and abs(state["breakout_deposits"]["2027-01-07"] - 1000) < 5, state
@@ -176,10 +176,10 @@ assert ml.apply_moves(state, dt.date(2027, 1, 6), dt.datetime(2027, 1, 5, 11, 0)
 assert ml.apply_moves(state, *eve(5)) == [] and ml.apply_moves(state, *eve(5)) == []
 assert state["deposits"] == {"2027-01-06": -15000.0} and state["breakout_deposits"] == {"2027-01-06": 15000.0} and not ml.planned_moves(state)
 ml.plan_move(BRK, 9000, state)
-assert "Only Rs.5,000" in ml.apply_moves(state, *eve(6))[0] and ml.breakout_cash(state) == 20000
+assert "Only Rs.5,000" in ml.apply_moves(state, *eve(6))[0] and ml.side_cash(BRK, state) == 20000
 ml.plan_move(M500, 12000, state)
 ml.apply_moves(state, *eve(7))
-assert ml.breakout_cash(state) == 8000 and abs(sum(state["deposits"].values()) + sum(state["breakout_deposits"].values())) < 1e-6
+assert ml.side_cash(BRK, state) == 8000 and abs(sum(state["deposits"].values()) + sum(state["breakout_deposits"].values())) < 1e-6
 
 # The morning job for Breakout uses its own list, log and name.
 b = fresh(20000, {}, given=5000)

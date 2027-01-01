@@ -42,6 +42,7 @@ DEFAULTS = dict(
     sip_topup=False,      # also top kept holdings up to target, ignoring drift
     sell_fee=0.0,         # flat charge per sale (depository charge), same unit as capital
     drift=0.25,           # re-weight a kept holding only when this far off target
+    hold_until_stop=False,  # filters and rank decide buys only; a holding leaves by its stop or a weak market
 )
 
 
@@ -263,7 +264,7 @@ def simulate(mk: Market, start, end, weak=None, drop=frozenset(), exposure=None,
         elif (d in reb and not is_weak) or (d in week_end and was_weak and not is_weak):
             was_weak, level = False, want
             r = mk.ranked(d, p, drop)
-            zone = set(r.index[:int(round(n * p["keep"]))])
+            zone = set(qty) if p["hold_until_stop"] else set(r.index[:int(round(n * p["keep"]))])
             for s in list(qty):
                 if s not in zone:
                     trade(s, -qty[s], px[s], today, "rank")

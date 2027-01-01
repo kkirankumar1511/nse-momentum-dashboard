@@ -293,9 +293,10 @@ def apply_corporate_action_adjustment(flag_id: int) -> dict:
             int(f["position_id"]), new_qty, new_entry_price,
             new_current_stop, new_highest_close)
     state_db.apply_corporate_action_to_trade(sym, new_qty, new_entry_price, new_current_stop)
-    own = state_db.get_strategy_holdings("breakout").get(sym, 0)
-    if own:
-        state_db.set_strategy_holding("breakout", sym, min(new_qty, round(own * ratio)))
+    for side in ("breakout", "value"):      # portfolios whose shares are counted apart
+        own = state_db.get_strategy_holdings(side).get(sym, 0)
+        if own:
+            state_db.set_strategy_holding(side, sym, min(new_qty, round(own * ratio)))
 
     gtt_result = None
     gtt_id = f["old_gtt_trigger_id"]
