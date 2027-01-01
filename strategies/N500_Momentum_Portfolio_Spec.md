@@ -234,3 +234,15 @@ LRN (2018 on) 16.2/-36.2; 10.7/-29.1. BOTH 21.4/-29.3; 16.8/-33.4; 16.7/-35.1.
   2022-26 19.7/16.1/16.9/13.8 with falls of 33-43%. Straight 2018-26, strategy 19.2/-18.0; with 10% MOMW 19.6/-17.1,
   20% 19.8/-16.5, 30% 20.1/-18.5. Monthly correlation 0.60.
 Only MOMW/M always invested is worth paper trading; no money. Scripts: theme.py, theme2.py (skill scripts folder).
+
+## Multibagger picks from mid and small caps (1 Jan 2027) - research only
+NIFTY 500 members of the day outside about the 100 largest; quarterly entries, top 10, buy and hold, price only, no costs.
+Multibagger = 3x in 3 years. Rule set before results: higher multibagger rate, lower loss rate and higher average than all
+stocks in both 2020-21 and 2022-23 entries. MC data is FREE-FLOAT market cap: never use it for PE (use price / EPS).
+Multi % / loss %: all stocks 22/17 then 11/33. Low PE 50/10 then 28/28 (only recipe to pass; no edge in 2024 entries, 2y).
+CAN SLIM (profit +25%, ROE 15, within 15% of high, above 200 EMA) 17/17 vs 11/33 in 2023 entries; 2024 entries 2y loss 38 vs 59.
+Quality growth + uptrend 10/7. Coffee Can, QGLP, Magic Formula, Yartseva: no edge (ROE recipes testable from mid 2023 only).
+Breakout above a 2y+ old peak: 13/25 then 8/30, 2014-18 3/58: no edge alone, with volume or with growth.
+Top 5 CAN SLIM vs NIFTY 500 over 2 years, entries Jun 2023-Dec 2024: ahead in 6 of 7 (overlapping, short history).
+Shortlist 24 Dec 2026 (recipe + last two quarters + cash flow + D/E < 1 + trailing PE < 50, filter chosen after seeing data):
+ACE, EMCURE, KALYANKJIL, PRIVISCL, CEMPRO, APARINDS. Breakout watch: CUB. Scripts: multi.py, multi2.py, today3.py.
