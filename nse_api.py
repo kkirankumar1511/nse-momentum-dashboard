@@ -129,9 +129,10 @@ def shareholding_pattern(symbol: str) -> list[dict]:
 def integrated_filings(symbol: str) -> list[dict]:
     """Quarterly results filings incl. XBRL URLs.
     Fields: qe_Date, consolidated, audited, xbrl, ixbrl."""
+    # size: NSE sends only the newest 20 unless asked, which silently dropped the March 2025 results of half the companies
     data = _get_json("integrated-filing-results",
-                     {"index": "equities", "symbol": symbol},
-                     "filings", symbol, max_age_hours=6)
+                     {"index": "equities", "symbol": symbol, "size": 200},
+                     "filings_all", symbol, max_age_hours=6)
     return data.get("data", []) if isinstance(data, dict) else data
 
 
