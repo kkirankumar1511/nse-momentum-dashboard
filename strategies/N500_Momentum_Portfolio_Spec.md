@@ -286,3 +286,7 @@ Condition 4: with no volume filter 4 of 8 neighbours (ok), with volume 1.5x 2 of
 Sensitivity: peak age 3y 6.7/-14.2; 17.5/-27.2. Hold 190 days 20.7/-10.3; 13.6/-25.3. Buying 1 day later 15.9/-12.2; 20.1/-17.2. Straight
 Jul 2019-26 21.6/-20.0, 54 trades; without its 3 best stocks 16.4/-22.8. Correlation with Momentum 500 0.54; 20% blend 23.9/-16.9 v 24.2/-18.0.
 Plan on 13-17% a year and a 20-28% fall. Paper trading only.
+
+EMA-close exits (brk5.py, 30 combinations, after the other tests). 2y peak + volume, Jul 2019-26 straight: 1 year only 21.6/-20.0; EMA20 daily -0.0/-13.1;
+EMA50 weekly 9.0/-16.8; EMA100 weekly 16.2/-16.8; EMA200 weekly 15.4/-18.2; EMA100 weekly or 1 year 16.3/-13.6. User's 6-month range: 1 year 12.7/-31.1;
+EMA50 weekly 7.3/-18.6; EMA100 weekly 15.5/-19.7; EMA200 weekly or 1 year 16.2/-19.0. Short EMAs fail; 1 year stays best for 2y, EMA200 weekly or 1 year for 6m.
