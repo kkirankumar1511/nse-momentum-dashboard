@@ -305,3 +305,22 @@ ROOM30 25.1/-8.5; 19.0/-17.4; 20.1/-18.6. TOUCH 9.2/-9.2; 6.3/-23.6. LONG 22.5/-
 but do not beat OLD. By event, 1 year later: no older peak 90 cases avg +24, median +11; older peak above 13 cases avg +45, median +10. So no proof the
 rule adds return; sample of 13. NALCO: 2008 top 139, closed 127 on 6 Apr 2022, fell to 66; broke the top 29 Jan 2024 at 144, +29% in a year, 292 on 24 Dec 2026.
 181 of 679 stocks have no pre-2012 data, mostly later listings.
+
+Correction: Yahoo's old monthly data misses some splits (Radico 2005 high shown as 800, really about 160). Older-resistance test is redone from
+daily data with splits and bad prints fixed (deepfix.py); the earlier older-resistance numbers are replaced.
+
+### False-breakout rules - plan written before any result
+On the all-time-high rule (ATH2, corrected) and the 2-year rule (OLD), both otherwise sold after 1 year. L = breakout level.
+Sell rules: close below L by 0/3/5/8%, at any time; the same 0/3/5/8% only in the first 20 or 60 trading days; weekly close below L by 3%, first 60 days.
+Entry confirmation: buy only after 3, 5 or 10 straight closes above L. Re-entry: after a 3% / 60-day false-breakout sale, buy again if it closes above L within 120 days.
+Combination: 5-day confirmation + 5% / 60 days. A rule is adopted only if the full-period return is no more than 1 point lower AND the fall is at least
+2 points smaller, in both event sets, and neither sub-period fall is more than 1 point deeper.
+
+CORRECTED older-resistance results (split-fixed daily data; ignore the older-resistance numbers above): ATH2 27.6/-7.9; 17.1/-17.1; straight 21.0/-18.6.
+OLD 22.2/-8.4; 20.1/-13.3; 21.6/-20.0. ATH5 11.3/-22.0, ATH8 6.2/-27.2, ROOM15 21.0/-19.5, TOUCH 7.5/-22.1, LONG 19.9/-20.5 (straight). By event: no older peak 91 avg +26
+median +11; older peak above 12 avg +38 median +7. Radico was wrongly blocked by an unadjusted 2006 split; CIE India truly had a Jan 2008 high of 384.
+
+False-breakout rules (false_breakout.py), straight Jul 2019-26, ATH2 | OLD: hold 21.0/-18.6 | 21.6/-20.0. Sell on any close below the level 4.9/-19.2 | 1.8/-18.6.
+3% first 60 days 15.7/-19.8 | 12.9/-20.2. 5% first 20 days 20.8/-23.2 | 20.3/-13.8. **8% first 20 days 20.7/-18.5 | 20.4/-12.3** (median of 11: 20.6/-16.7 | 18.8/-14.8).
+Wait 3 closes 21.3/-18.4 | 20.7/-17.4; 5 closes 18.1/-14.7 | 15.7/-18.4. Buy again 17.6/-19.6 | 12.8/-17.9. NO rule met the adoption condition; 8%/20 days just missed.
+55 of 100 breakouts closed 3%+ below the level within 60 days; 53% of those were still up after a year (avg +14, v +47 for the rest).
