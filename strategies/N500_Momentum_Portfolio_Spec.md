@@ -324,3 +324,16 @@ False-breakout rules (false_breakout.py), straight Jul 2019-26, ATH2 | OLD: hold
 3% first 60 days 15.7/-19.8 | 12.9/-20.2. 5% first 20 days 20.8/-23.2 | 20.3/-13.8. **8% first 20 days 20.7/-18.5 | 20.4/-12.3** (median of 11: 20.6/-16.7 | 18.8/-14.8).
 Wait 3 closes 21.3/-18.4 | 20.7/-17.4; 5 closes 18.1/-14.7 | 15.7/-18.4. Buy again 17.6/-19.6 | 12.8/-17.9. NO rule met the adoption condition; 8%/20 days just missed.
 55 of 100 breakouts closed 3%+ below the level within 60 days; 53% of those were still up after a year (avg +14, v +47 for the rest).
+
+### Later signal candle (user's idea) - plan written before any result
+All-time-high rule (corrected data), score 65+, sell after 1 year, 8% below the old peak in the first 20 days = false breakout. The stock first
+closes above an all-time high at least 2 years old on ANY volume and goes on watch for W = 20, 60 or 120 trading days. Signal candle = first day in that time
+that closes above the old peak and above the previous close, over its 200-day average, with volume 1.5x or 2x the 50-day average; HIGH versions
+also need the highest close since the crossing. Bought next open if no more than 15% or 30% above the old peak. 24 versions against the
+present rule (1.5x on the crossing day). Adopted only if the full-period return is at least 1 point higher, the fall no more than 1 point deeper, neither
+sub-period return more than 1 point lower, and at least half of the versions one step away also beat the present rule's return.
+
+Later-signal-candle results (signal_candle.py; 8%/20-day false-breakout rule on; straight Jul 2019-26, then median of 11): crossing day 1.5x 20.7/-18.5, 20.6/-16.7;
+crossing day 2x 15.7/-15.0, 15.2/-15.0; any volume 19.4/-19.4. First later candle within 20 / 60 / 120 days at 1.5x: 20.3/-15.1, 21.0/-15.1, 20.9/-16.3 (median 20.0, 20.0, 19.9);
+at 2x: 19.8/-15.7, 18.8/-16.4, 18.2/-18.1. Needing a new high since the crossing changes nothing; buying up to 30% above is 1 point worse. None adopted
+(no version 1 point better), but it repairs the 2x rule and catches CIEINDIA (crossed 30 Jan 2023 at 1.3x, signal 1 Feb at 2.6x, +22% in a year).
