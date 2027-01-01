@@ -204,22 +204,26 @@ def download(url: str, subdir: str = "files", max_mb: float = 40) -> str | None:
     path = os.path.join(d, hashlib.md5(url.encode()).hexdigest() + ext)
     if os.path.exists(path) and os.path.getsize(path) > 0:
         return path
-    try:
-        r = session().get(url, timeout=90, stream=True)
-        r.raise_for_status()
-        size = 0
-        with open(path, "wb") as f:
-            for chunk in r.iter_content(1 << 16):
-                size += len(chunk)
-                if size > max_mb * 1e6:
-                    f.close(); os.remove(path)
-                    print(f"[nse] {url} exceeds {max_mb}MB, skipped")
-                    return None
-                f.write(chunk)
-        return path
-    except Exception as e:
-        print(f"[nse] download failed {url}: {e}")
-        return None
+    for last_try in (False, True):
+        try:
+            r = session().get(url, timeout=45, stream=True)
+            r.raise_for_status()
+            size = 0
+            with open(path + ".part", "wb") as f:     # a broken download must not be taken for the whole file later
+                for chunk in r.iter_content(1 << 16):
+                    size += len(chunk)
+                    if size > max_mb * 1e6:
+                        f.close(); os.remove(path + ".part")
+                        print(f"[nse] {url} exceeds {max_mb}MB, skipped")
+                        return None
+                    f.write(chunk)
+            os.replace(path + ".part", path)
+            return path
+        except Exception as e:
+            gone = getattr(getattr(e, "response", None), "status_code", None) == 404
+            if last_try or gone:
+                print(f"[nse] download failed {url}: {e}")
+                return None
 
 
 # ---------------------------------------------------------------------------
