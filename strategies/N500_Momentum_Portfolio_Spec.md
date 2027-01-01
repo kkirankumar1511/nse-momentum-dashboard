@@ -190,3 +190,47 @@ F1 = T2+S3+K3, F2 = T3+S4+K3. Median of 11 runs, CAGR / drawdown.
 | F2 | 12.7/-14.9 | 16.5/-14.6 | 17.6/-21.6 |
 Why: 99% / 98% of the base's buys already pass the monthly / weekly stock check; monthly market checks react late. Look-ahead check: 0
 differences. The 10-days-later step was skipped because no arm passed step (a). Do not retest these ideas.
+
+## Separate thematic (sector) portfolio - plan written 1 Jan 2027, before any result
+
+Question: does choosing sectors top-down, from the economy and/or sector trends, earn enough to
+deserve its own money beside the 30/70 strategy? Research only.
+
+Build: 4 sectors (NSE industry groups, NIFTY 500 members of that day, at least 4 eligible stocks),
+5 stocks each, equal money. Monthly selection at the month-end close, filled next open, 0.20% a side.
+A held sector stays while ranked in the top 6. Stocks: traded value >= Rs 10 crore, price >= Rs 20,
+fundamentals >= 65 (off in 2014-17). Stock choice: L = largest companies, M = best momentum score.
+
+Sector signal:
+- EQ: every eligible sector (control)
+- MOM: 6m + 12m sector return
+- MOMW: MOM, only sectors above their 20-week average relative to the market
+- MAC: fixed economic playbook. 6-month changes in copper (growth), India 10-year yield, Brent and
+  USDINR, each divided by its own past 5-year deviation, times a sign per sector set in advance
+- LRN: the same four inputs, sector effect learned only from earlier months (2018 onwards)
+- BOTH: average rank of MOM and MAC
+Each with money always invested, and with the 30/70 market switch. Monthly economic averages are
+used one month late.
+
+Pass, all required (median of full list + ten 10% removals):
+1. CAGR at least 3 points above the NIFTY 500 price index, and above EQ of the same build, in every period tested
+2. Over 2018-26 beats at least 90% of 200 runs with sector names shuffled
+3. Drawdown no deeper than 25% in every period
+4. 70% strategy + 30% thematic: CAGR and drawdown each no more than 0.5 point worse than the
+   strategy alone in 2018-21 and 2022-26
+Survivors only: selection 10 days later must still satisfy 1 and 3. These years have been used many
+times, so a pass earns paper trading, not money.
+
+### Results (1 Jan 2027) - NO VERSION PASSED (22 tested)
+Always invested, M stocks, CAGR/drawdown, 2014-17; 2018-21; 2022-26 (price only, no dividends, before tax):
+strategy 20.8/-22.7; 17.0/-14.2; 21.9/-13.9. NIFTY 500 17.9/-20.8; 12.3/-38.3; 9.3/-18.8.
+EQ 23.1/-26.8; 14.3/-42.1; 13.7/-24.8. MOM 23.2/-29.2; 18.7/-38.8; 21.0/-30.6.
+**MOMW 26.1/-35.0; 22.5/-19.1; 19.8/-34.1.** MAC 26.9/-29.8; 15.0/-48.9; 8.0/-32.5.
+LRN (2018 on) 16.2/-36.2; 10.7/-29.1. BOTH 21.4/-29.3; 16.8/-33.4; 16.7/-35.1.
+- Shuffled sector names 2018-26: MOM beats 99%, MOMW 98% (real effect); MAC 20%, LRN 48% (no effect).
+- MOMW meets conditions 1 and 2, fails 3 (fall 35%) and 4 (blend fall -18.5 vs -13.9 in 2022-26).
+- The market switch made sector versions worse in most cases.
+- After the fact, not part of the test: MOMW (full list) selected 0/5/10/15 days later: 2018-21 23.0/15.8/15.6/23.4,
+  2022-26 19.7/16.1/16.9/13.8 with falls of 33-43%. Straight 2018-26, strategy 19.2/-18.0; with 10% MOMW 19.6/-17.1,
+  20% 19.8/-16.5, 30% 20.1/-18.5. Monthly correlation 0.60.
+Only MOMW/M always invested is worth paper trading; no money. Scripts: theme.py, theme2.py (skill scripts folder).
