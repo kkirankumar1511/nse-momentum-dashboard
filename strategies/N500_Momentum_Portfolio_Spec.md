@@ -254,3 +254,35 @@ Breakout (brk.py): close above a peak 2y+ old, bought next open, 309 events 2014
 1 year: 1.02 v 1.04 (2014-18), 1.39 v 1.28 (2019-21), 1.43 v 1.35 (2022-23), 1.02 v 1.03 (2024-26). 3 years: 1.11 v 1.13, 2.00 v 2.25, 1.54 v 1.64.
 Volume 2x/4x, strong market, profit +15%, shallow base: no consistent gain. Base 5y+: 1.53 v 1.35, 1.70 v 1.48, 0.99 v 1.06 over 1 year, but
 only 10/24/20 events. Price exits lowered the average and raised the loss rate. No version beat the average stock in every period.
+
+## Breakout + solid fundamentals portfolio - plan written 1 Jan 2027, before any result
+NIFTY 500 members of the day, Rs 10 crore+ traded, price Rs 20+. Breakout: first close in 3 months above a peak at least
+1, 2 or 3 years old (looking back up to 10 years). Eligible for 21 trading days while 0-15% above that peak. 10 equal slots, bought
+next open, best fundamental score first, 0.20% a side, idle money at 0%.
+Fundamentals: none / score >= 65 / score >= 65 and yearly profit growth >= 15%, as known that day. Mid 2019 on, when filings start.
+Exit: after 1 year / after 3 years or yearly profit down 10%+ / close 5% below 200-day average / 4xATR trailing stop.
+Pass (36 versions), all required, median of full list + ten 10% removals: (1) CAGR at least 3 points above NIFTY 500 in both Jul 2019-2021 and
+2022-26; (2) fall no deeper than 25% in both; (3) Jul 2019-26 CAGR beats 90% of 100 runs that buy random stocks with the same
+fundamentals on the same days with the same exit; (4) at least half the versions one step away also meet 1 and 2.
+
+Results of the 36: only "peak 2y+, score >= 65, exit after 1 year" met 1-3 (25.2/-8.3; 17.5/-14.5; beats 99% of random), but 1 of 7
+neighbours met 1 and 2, so it FAILS condition 4.
+
+### Second round, the user's rules - plan written before any result
+Max 10 stocks, score >= 65, above 200-day average. Base R6: at least 126 days without a close above the range, range high/low no wider
+than 40%, breakout is also a 1-year high. Base B2: peak 2y+ old as before. Filters on the breakout day: none; volume 1.5x and 2x the
+50-day average; V15A = 1.5x and accumulation score 2+ of 3 (up-day volume 1.25x down-day volume over 50 days; Chaikin money flow
+over 50 days above 0.05; last 10 days' range under 40% of the base range and volume below average before the breakout), highest score bought first;
+V15D = 1.5x and delivery value up (20 days 1.2x the previous 100, breakout day 1.5x; data from Jun 2021, so 2022-26 only); M = also market score
+0.7+ for new buys. Exits: 1 year; 200-day; 4xATR; 8% stop + 1 year. 56 versions, same pass conditions, 92 versions tried in all.
+
+### Breakout + fundamentals portfolio, results (1 Jan 2027)
+Jul 2019-21; 2022-26. NIFTY 500 19.0/-38.3; 9.3/-18.8. Momentum 500 30.9/-10.4; 21.9/-13.9.
+User's 6-month range, volume 1.5x, 1 year hold: 18.0/-11.3; 10.9/-27.6. With accumulation 13.2/-8.5; 9.9/-25.6. With healthy market 17.4/-9.9;
+16.8/-19.6. With delivery (2022-26) 18.4/-19.9. None of the 28 R6 versions met conditions 1 and 2.
+**Peak 2y+, score >= 65, volume 1.5x, sell after 1 year: 22.2/-8.4; 20.1/-13.3, beats 100% of random, 46-65% invested.** Without the
+score (no volume filter) 32.8/-33.8; 4.5/-27.8. Volume 2x, accumulation, 8% stop and ATR stop lowered the return.
+Condition 4: with no volume filter 4 of 8 neighbours (ok), with volume 1.5x 2 of 8 (fails). 1 of 7 in the first round. So: promising, not proven.
+Sensitivity: peak age 3y 6.7/-14.2; 17.5/-27.2. Hold 190 days 20.7/-10.3; 13.6/-25.3. Buying 1 day later 15.9/-12.2; 20.1/-17.2. Straight
+Jul 2019-26 21.6/-20.0, 54 trades; without its 3 best stocks 16.4/-22.8. Correlation with Momentum 500 0.54; 20% blend 23.9/-16.9 v 24.2/-18.0.
+Plan on 13-17% a year and a 20-28% fall. Paper trading only.
