@@ -290,3 +290,18 @@ Plan on 13-17% a year and a 20-28% fall. Paper trading only.
 EMA-close exits (brk5.py, 30 combinations, after the other tests). 2y peak + volume, Jul 2019-26 straight: 1 year only 21.6/-20.0; EMA20 daily -0.0/-13.1;
 EMA50 weekly 9.0/-16.8; EMA100 weekly 16.2/-16.8; EMA200 weekly 15.4/-18.2; EMA100 weekly or 1 year 16.3/-13.6. User's 6-month range: 1 year 12.7/-31.1;
 EMA50 weekly 7.3/-18.6; EMA100 weekly 15.5/-19.7; EMA200 weekly or 1 year 16.2/-19.0. Short EMAs fail; 1 year stays best for 2y, EMA200 weekly or 1 year for 6m.
+
+### Older resistance above the breakout (user's NALCO example) - plan written before any result
+Price data began in 2012, so peaks such as 2008 were invisible. Add monthly highs before 2012 (Yahoo, split-adjusted, scaled to our prices
+on 2012-14 overlap). Base as before: score 65+, volume 1.5x, above 200-day, 10 slots, sell after 1 year. Versions: OLD = peak 2y+ in the last
+10 years; ATH2/ATH5/ATH8 = above the highest price in all history, that peak at least 2/5/8 years old; ROOM15/ROOM30 = OLD, but skipped while an
+older higher peak is within 15%/30% above, and bought when that one breaks; TOUCH = ATH2 with the level tested at least twice (highs
+within 5%, 6+ months apart); LONG = ATH2, longest base bought first. Same pass conditions. Stocks without old data count as unknown and are
+reported.
+
+Older-resistance results (1 Jan 2027), Jul 2019-21; 2022-26; straight: OLD 22.2/-8.4; 20.1/-13.3; 21.6/-20.0. ATH2 22.5/-9.8; 18.9/-15.8; 20.3/-17.3.
+ATH5 4.1/-8.7; 13.5/-23.2; 9.9/-23.2. ATH8 4.2/-6.7; 5.3/-26.0; 4.8/-26.0 (only 39 events, mostly cash). ROOM15 25.1/-8.5; 18.8/-14.5; 20.3/-18.6.
+ROOM30 25.1/-8.5; 19.0/-17.4; 20.1/-18.6. TOUCH 9.2/-9.2; 6.3/-23.6. LONG 22.5/-9.9; 17.1/-17.9. ATH2 and ROOM miss the +3 point mark in neither period
+but do not beat OLD. By event, 1 year later: no older peak 90 cases avg +24, median +11; older peak above 13 cases avg +45, median +10. So no proof the
+rule adds return; sample of 13. NALCO: 2008 top 139, closed 127 on 6 Apr 2022, fell to 66; broke the top 29 Jan 2024 at 144, +29% in a year, 292 on 24 Dec 2026.
+181 of 679 stocks have no pre-2012 data, mostly later listings.
