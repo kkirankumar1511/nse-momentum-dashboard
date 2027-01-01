@@ -337,3 +337,10 @@ Later-signal-candle results (signal_candle.py; 8%/20-day false-breakout rule on;
 crossing day 2x 15.7/-15.0, 15.2/-15.0; any volume 19.4/-19.4. First later candle within 20 / 60 / 120 days at 1.5x: 20.3/-15.1, 21.0/-15.1, 20.9/-16.3 (median 20.0, 20.0, 19.9);
 at 2x: 19.8/-15.7, 18.8/-16.4, 18.2/-18.1. Needing a new high since the crossing changes nothing; buying up to 30% above is 1 point worse. None adopted
 (no version 1 point better), but it repairs the 2x rule and catches CIEINDIA (crossed 30 Jan 2023 at 1.3x, signal 1 Feb at 2.6x, +22% in a year).
+
+Audit of the final breakout rules (all-time high 2y+, signal candle within 60 days at 1.5x, score 65+, 8%/20-day rule, 1 year), 1 Jan 2027: 21.0/-15.1, 61 trades.
+Look-ahead: all data after 4 cut dates replaced by noise; 48/140/168/264 signal days and 7/21/32/44 trades before the cuts identical, equity difference 0. PASS.
+60 of 61 entry prices agree with NSE daily files (one day has no file); all 61 pass an independent rule check; no buy on a locked day. Filings used 8+ days after period end.
+153 stopped-trading stocks are in the data. Cost 0.5% a side 20.5/-15.3; bought a day later 19.6/-17.9; ten start quarters 14.6-27.5, all above NIFTY 500 except by only
+3.4-3.7 points from Apr and Jul 2021. Hold 230-270 days 18.9-21.7, fall to -20.8. Without PFC, TATAELXSI, RECLTD 16.3/-14.7. 5 trades with doubtful old history
+removed: 21.4/-15.8. Known limits: scores cover 235 of 500 members in Jul 2019 (382 by 2021); no dividends or tax; rules chosen on the same years after 150+ versions.
