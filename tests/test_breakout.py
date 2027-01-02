@@ -16,7 +16,7 @@ bp, BRK, M500 = ml.bp, ml.BRK, ml.M500
 
 # ---------------------------------------------------------------- engine
 def market(n=720, **stocks):
-    """Flat prices at 100 (old high 120 early on), then per stock {day: (close, volume)}."""
+    """Flat prices at 100 (old peak 120, an even older one at 300), then per stock {day: (close, volume)}."""
     D = pd.bdate_range("2024-01-01", periods=n)
     C = pd.DataFrame(100.0, D, sorted(stocks))
     C.iloc[:300] = np.linspace(80, 100, 300)[:, None]
@@ -36,7 +36,7 @@ def play(D, C, H, V, score, upto=None, money=100000.0, may=True):
     x = bp.Data(C, H, V, C.copy(), scores=score, members={str(D[0].date()): list(C.columns)})
     st = bp.new_state(str(D[639].date()))
     for s in C.columns:
-        st["highs"][s] = dict(price=120.0, date="2018-05-10", to=str(D[500].date()), bars=600, old="ok")
+        st["highs"][s] = dict(peaks=[["2015-02-10", 300.0], ["2018-05-10", 120.0]], to=str(D[500].date()))
     st["books"]["real"] = bp.new_book(str(D[640].date()), money)
     for i in range(640, upto or len(D)):
         bp.step(st, x, i, {"real": may})
@@ -44,13 +44,15 @@ def play(D, C, H, V, score, upto=None, money=100000.0, may=True):
 
 
 # A crosses on normal volume, its strong day comes 2 days later. B crosses but never gets volume. C is too far up. D fails.
+# F has far too much volume.
 mk = market(A={645: (121.0, 2e6), 647: (123.0, 4e6)}, B={645: (121.0, 2e6)}, C={645: (150.0, 5e6)},
-            D={645: (121.0, 4e6), 655: (110.0, 2e6)}, E={})
+            D={645: (121.0, 4e6), 655: (110.0, 2e6)}, E={},
+            F={645: (121.0, 13e6)})
 st, x = play(*mk, upto=648)
 b = st["books"]["real"]
 assert [o["symbol"] for o in b["orders"]] == ["A"] and list(b["pos"]) == ["D"], (b["orders"], b["pos"])
 assert b["orders"][0]["qty"] == int(bp.value(b, x, 647) / 10 // 123) and st["cands"]["A"]["level"] == 120.0
-assert "B" in st["cross"] and bp.buyable(st["cands"]["C"], x, 647, "C") == "More than 15% above the old high"
+assert "B" in st["cross"] and "F" in st["cross"] and bp.buyable(st["cands"]["C"], x, 647, "C") == "More than 15% above the old peak"
 st, x = play(*mk)
 b = st["books"]["real"]
 f = [(r["action"], r["symbol"], r["reason"]) for r in b["fills"]]
@@ -65,11 +67,34 @@ assert v["paid"] == 100000 and len(v["deposits"]) == 1 and v["curve"][-1]["paid"
 assert not play(*mk, may=False)[0]["books"]["real"]["fills"]
 D, C, H, V, score = mk
 assert not play(D, C, H, V, score * 0.5)[0]["books"]["real"]["fills"]
-# Held one year: sold at the open after 250 trading days.
+# Up less than 10% after 125 trading days: sold at the next open.
 mk = market(950, A={645: (121.0, 4e6)})
 f = play(*mk)[0]["books"]["real"]["fills"]
-assert [r["reason"] for r in f][1:] == ["Held one year"]
-assert mk[0].get_loc(f[1]["date"]) - mk[0].get_loc(f[0]["date"]) == 251, f
+assert [r["reason"] for r in f][1:] == [bp.WHY["slow"]], f
+assert mk[0].get_loc(f[1]["date"]) - mk[0].get_loc(f[0]["date"]) == 126, f
+# A winner has no time limit. It is sold 20% below its best close, and not on a smaller fall.
+mk = market(1100, A={645: (121.0, 4e6), 700: (150.0, 2e6), 760: (200.0, 2e6), 800: (161.0, 2e6), 1050: (159.0, 2e6)})
+st, x = play(*mk, upto=1040)
+p_ = st["books"]["real"]["pos"]["A"]
+h = bp.book_view(st["books"]["real"], x, 1039, "2029-01-01", None)
+assert p_["days"] > 380 and p_["best"] == 200 and h["holdings"][0]["sell_below"] == h["stops"]["A"] == 160 and h["holdings"][0]["check_in"] is None
+f = play(*mk)[0]["books"]["real"]["fills"]
+assert [r["reason"] for r in f][1:] == [bp.WHY["trail"]] and mk[0].get_loc(f[1]["date"]) == 1051, f
+# The strongest momentum is bought first, whatever the score.
+mk = market(**{s: {645: (121.0, 4e6)} for s in "ABCDEFGHIJKL"})
+mk[1].loc[:mk[0][500], "L"] = mk[1].loc[:mk[0][500], "L"] * .7
+mk[4].loc[:, "L"] = 66.0
+got = [r["symbol"] for r in play(*mk, upto=650)[0]["books"]["real"]["fills"]]
+assert len(got) == 10 and got[0] == "L", got
+# The list of peaks: same as looking back over every bar.
+rng = np.random.default_rng(3)
+D_, H_ = pd.bdate_range("2015-01-01", periods=1500), 100 * np.exp(np.cumsum(rng.normal(-.002, .02, 1500)))
+peaks, half = [], []
+bp.add_peaks(peaks, H_, D_, 0, 1400)
+bp.add_peaks(half, H_, D_, 0, 700)
+bp.add_peaks(half, H_, D_, 700, 1400)
+brute = [[str(D_[k].date()), float(H_[k])] for k in range(1400) if H_[k] == H_[max(0, k - 63):k + 64].max() and H_[k] >= H_[k:1400].max()]
+assert peaks == half == brute and len(peaks) > 1, (peaks, brute)
 # The future changes nothing in the past.
 D, C, H, V, score = market(A={645: (121.0, 4e6)}, B={650: (122.0, 5e6)}, D={645: (121.0, 4e6), 655: (110.0, 2e6)})
 one = play(D, C, H, V, score, upto=660)[0]
@@ -81,10 +106,16 @@ assert one == play(D, C2, H2, V2, score, upto=660)[0]
 # A split: saved levels follow, shares double.
 st, x = play(D, C, H, V, score, upto=650)
 st["anchor"] = {"A": (str(D[649].date()), 242.0)}      # yesterday's saved close, before prices were halved
+best = st["books"]["real"]["pos"]["A"]["best"]
 q, lvl = st["books"]["real"]["pos"]["A"]["qty"], st["books"]["real"]["pos"]["A"]["level"]
 assert "A: " in bp.rescale(st, x)[0]
 p_ = st["books"]["real"]["pos"]["A"]
-assert p_["qty"] == q * 2 and p_["level"] == lvl / 2 and st["highs"]["A"]["price"] == 60.0
+assert p_["qty"] == q * 2 and p_["level"] == lvl / 2 and p_["best"] == best / 2 and st["highs"]["A"]["peaks"][1][1] == 60.0
+# A symbol used by another company before: only the present company's prices count.
+d = pd.DataFrame(dict(open=10.0, close=10.0), D[:300])
+assert len(bp.own_history(d)) == 300 and len(bp.own_history(d.drop(D[20:290]))) == 10
+d.loc[D[200]:] = 500.0
+assert len(bp.own_history(d)) == 100
 
 # ---------------------------------------------------------------- money and orders
 ml.dt = dt

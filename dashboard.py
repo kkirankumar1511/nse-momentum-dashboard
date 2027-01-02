@@ -1209,8 +1209,8 @@ COLUMN_LABELS = {
     "split": "Split", "large": "Large", "mid": "Mid", "small": "Small",
     "pe": "P/E", "pb": "P/B", "cheap": "Cheapness", "priced_on": "Valued on",
     # Breakout page
-    "above_pct": "Above old high", "to_go_pct": "Still to rise", "high_date": "Old high from", "age": "Years old",
-    "volume": "Volume", "best_volume": "Best volume so far", "sell_below": "Sell if it closes below",
+    "old_high": "Old peak", "above_pct": "Above old peak", "to_go_pct": "Still to rise", "high_date": "Old peak from", "age": "Years old",
+    "volume": "Volume", "best_volume": "Best volume so far", "sell_below": "Sell if it closes below", "momentum": "Momentum", "check_in": "Days to 6-month check",
     "ret_6m": "6m return", "ret_12m": "12m return", "below_high": "Below 52w high",
     "symbol": "Symbol", "tradingsymbol": "Symbol",
     "qty": "Qty", "quantity": "Qty",
@@ -2513,7 +2513,7 @@ def _admin_portfolios() -> None:
     c1, c2, c3 = st.columns(3)
     for col, s, k, rules in (
             (c1, momentum_live.M500, "adm_n500", "Up to 20 stocks. Monthly buying, weekly market check."),
-            (c2, momentum_live.BRK, "adm_brk", "Up to 10 stocks, 10% each. Buys breakouts, sells after one year or on a false breakout."),
+            (c2, momentum_live.BRK, "adm_brk", "Up to 10 stocks, 10% each. Buys breakouts, sells failed and slow ones, keeps winners until they fall 20%."),
             (c3, momentum_live.VAL, "adm_val", "Up to 20 stocks, equal amounts. Buys cheap, rising stocks monthly and holds them until a wide stop.")):
         with col, st.container(border=True, key=f"ov-card-{k}"):
             st.markdown(_dot.format({"adm_n500": "blue", "adm_brk": "amber"}.get(k, "green"), s.name), unsafe_allow_html=True)
@@ -8744,12 +8744,12 @@ def _guide_portfolios():
                                subtitle="Each page ends with its full rules.")
                 + '<table class="guide-table"><tr><th></th><th>Momentum 500</th><th>Breakout</th><th>Value</th></tr>'
                 '<tr><td>Buys</td><td>The strongest risers of the last 6 and 12 months</td>'
-                '<td>Stocks crossing an all-time high at least 2 years old, on strong volume</td>'
+                '<td>Stocks passing a peak at least 2 years old, on strong volume</td>'
                 '<td>Stocks that are cheap for their sector and already rising</td></tr>'
                 '<tr><td>Stocks</td><td>Up to 20</td><td>Up to 10, 10% each</td><td>Up to 20, equal amounts</td></tr>'
                 '<tr><td>When it buys</td><td>Once a month</td><td>The day after a signal</td><td>Once a month</td></tr>'
                 '<tr><td>When it sells</td><td>Trailing stop, falls out of the top 40, or the market turns weak</td>'
-                '<td>False breakout in the first 20 days, otherwise after one year</td>'
+                '<td>False breakout in the first 20 days, up under 10% after 6 months, or 20% below its best close once it has been up 20%</td>'
                 '<td>Wide trailing stop, or the market turns weak</td></tr>'
                 '<tr><td>Weak market</td><td>Moves to cash, checked weekly</td><td>No market check</td><td>Moves to cash, checked weekly</td></tr></table></div>',
                 unsafe_allow_html=True)
@@ -9340,7 +9340,7 @@ def _guide_pages():
                unsafe_allow_html=True)
     _pages_tour = [
         ("🚀", "Momentum 500", "The main portfolio: orders, holdings, market check, settings and money."),
-        ("📈", "Breakout", "The breakout portfolio: signals, stocks close to an old high, orders, settings and money."),
+        ("📈", "Breakout", "The breakout portfolio: signals, stocks close to an old peak, orders, settings and money."),
         ("🏷️", "Value", "The value portfolio: cheap, rising stocks with their P/E and P/B, a practice run, orders, settings and money."),
         ("🏠", "Positional Dashboard", "Your portfolio at a glance — equity curve, today's snapshot, live holdings summary."),
         ("⚡", "Intraday Live Runner", "The DaysLowVolumnBreakout intraday strategy — NIFTY breadth, today's candidates, live signal/position state."),

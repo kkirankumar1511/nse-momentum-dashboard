@@ -366,3 +366,15 @@ no parking 19.2/-18.0; liquid fund 21.5/-17.5; arbitrage fund 21.5/-17.5; gold 2
 HDFC Flexi Cap 21.7/-39.0; Nifty 50 22.2/-38.4. Keep the liquid ETF (LIQUIDCASE, 5.0% in 2026). Breakout: 43% idle on average, parking all
 of it is worth about 3 points a year at 6%; keeping three buys free only half of that, and only one buy in 7.5 years would have been short.
 So `keep_free()` leaves only the money for today's open orders.
+
+## Breakout: range rule and new exits (2 Jan 2027)
+
+Replaces the all-time-high rule and the one-year holding. Rules are in the header of `breakout_paper.py`.
+Ten years (Jan 2017 to 24 Dec 2026), median of 11 lists, 0.20% a side, liquid-fund interest on idle cash, before tax: 20.9/-19.1 against 14.5/-21.5
+for the earlier rules and 21.1/-16.2 for Momentum 500. By period (to Jun 2019, to Dec 2021, from 2022): 5.4, 47.6, 16.9.
+Nearby settings gave 17.2 to 20.6 and 12 of 15 passed. The plan first written down also sold losers at day 60 and narrowly failed (18.7/-18.7, 13.5 from 2022);
+this version was picked after that result, out of about 100 tried on the same years. Expect 17 to 18. Practice only.
+Selling at +30% (11.8) or half of it (13.4) hurt. Waiting for a 5% pullback 18.5/-16.8. No old-peak rule at all 14.0/-42.2.
+The daily engine against the research engine, without interest on cash: 19.2/-22.2 and 19.4/-22.2; all 95 research buys on the same day, 2 extra.
+Each stock's list of unpassed peaks is in `state.pkl`. 67 of 70 stocks matched a fresh read from Zerodha. PRIVISCL's symbol belonged to a penny stock
+before 2020; `own_history` now leaves out an earlier company's prices.
